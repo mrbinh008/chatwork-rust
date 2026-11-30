@@ -137,12 +137,34 @@ assert.ok(host.classList.contains('thk-native-unified-room-scroll'),'Both native
 assert.ok(categoryPane.classList.contains('thk-native-room-flow') && rootPane.classList.contains('thk-native-room-flow'),'Independent pane heights and overflow are released');
 assert.ok(splitter.classList.contains('thk-native-room-divider'),'The resize splitter is removed from the shared flow');
 assert.ok(Number(rootPane.style.order)>Number(categoryPane.style.order),'Unclassified conversations follow all folder branches');
+
+// Category headers and rooms may be wrapped separately by Chatwork.
+const categoryWrappers = {};
+for (const id of ['b','r','s','a','z','g']) {
+    const wrapper = categoryWrappers[id] = new Element('div');
+    wrapper.appendChild(headers[id]); wrapper.appendChild(lists[id]); categoryPane.appendChild(wrapper);
+}
+folders.writeFolderOrder({'':['s','z','b','r']});
+folders.mount();
+assert.ok(categoryPane.classList.contains('thk-native-folder-list'),'The common parent controls folder order');
+assert.ok(Object.values(categoryWrappers).every(wrapper=>wrapper.classList.contains('thk-native-folder-wrapper')),'Native wrappers allow their contents to participate in the same flex layout');
+assert.deepEqual(visualOrder(Object.values(categoryWrappers).flatMap(wrapper=>wrapper.children)),
+    [headers.s,lists.s,headers.z,headers.a,lists.a,lists.z,headers.b,headers.g,lists.g,lists.b,headers.r,lists.r],
+    'Wrapped categories follow saved root order and put child branches before parent rooms');
+assert.ok(Number(rootPane.style.order)>Number(categoryPane.style.order));
+categoryPane.classList.remove('thk-native-folder-list');
+categoryWrappers.b.classList.remove('thk-native-folder-wrapper');
+folders.mount();
+assert.ok(categoryPane.classList.contains('thk-native-folder-list') && categoryWrappers.b.classList.contains('thk-native-folder-wrapper'),
+    'Mount restores folder layout classes after a native rerender');
+folders.writeFolderOrder({});
 const parentsBeforeToggle=store.get('thk-toolkit.nativeFolderParents.7');
 folders.setMergeEnabled(false);
 assert.equal(folders.isMergeEnabled(),false);assert.equal(store.get('thk-toolkit.nativeFolderMerge.7'),'false');
 window.CW.application.myId=8;assert.equal(folders.isMergeEnabled(),true,'Merge preferences are isolated per account');
 window.CW.application.myId=7;assert.equal(folders.isMergeEnabled(),false);
 assert.equal(host.classList.contains('thk-native-unified-room-scroll'),false);
+assert.ok(categoryPane.classList.contains('thk-native-folder-list'),'Folder ordering still works in split view');
 assert.equal(splitter.classList.contains('thk-native-room-divider'),false,'Turning merge off restores the native divider');
 assert.equal(uncategorized.classList.contains('thk-native-root-rooms'),false);
 assert.equal(rootRows['70'].getAttribute('data-thk-folder-room-hidden'),null);
@@ -153,6 +175,8 @@ assert.ok(host.classList.contains('thk-native-unified-room-scroll'));
 assert.ok(splitter.classList.contains('thk-native-room-divider'));
 records=[];folders.mount();
 assert.equal(host.classList.contains('thk-native-folder-list'),false);
+assert.equal(categoryPane.classList.contains('thk-native-folder-list'),false);
+assert.ok(Object.values(categoryWrappers).every(wrapper=>!wrapper.classList.contains('thk-native-folder-wrapper')),'Removing categories restores their native layout');
 assert.equal(rows.z['1'].getAttribute('data-thk-folder-room-hidden'),null,'Removing categories restores native row styling');
 assert.equal(rows.z['1'].style.order,'');assert.equal(lists.z.style.order,'');
 document.querySelector=()=>null;folders.mount();

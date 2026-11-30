@@ -239,6 +239,7 @@ video.thk-file-preview-media { width:100%; min-height:200px; }
 
 /* Extend existing Chatwork category rows; keep native DOM and menus. */
 .thk-native-folder-list { display:flex!important; flex-direction:column!important; }
+.thk-native-folder-wrapper:not([hidden]):not([aria-hidden="true"]) { display:contents!important; }
 .thk-native-folder-heading {
   display:flex!important; align-items:center; flex:0 0 auto; min-width:0;
   padding-left:calc(8px + var(--thk-folder-depth,0) * 14px)!important;

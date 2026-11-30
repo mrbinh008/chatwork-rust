@@ -1,7 +1,8 @@
 (function () {
     'use strict';
     const managed = new Map();
-    const containers = new Set();
+    let folderContainer = null;
+    const folderWrappers = new Set();
     const rootLists = new Map();
     const rootHeadings = new Map();
     const sharedScrollHosts = new Set(), sharedFlow = new Set(), sharedDividers = new Set(), sharedBranchOrder = new Map();
@@ -287,7 +288,7 @@
                 siblings = parentNode?.children || [];
             }
             const currentIdx = siblings.findIndex(s => s.id === (createChild ? '' : id));
-            posInput.max = String(createChild ? siblings.length + 1 : Math.max(1, siblings.length));
+            posInput.max = String(siblings.length + (currentIdx < 0 ? 1 : 0));
             posInput.value = String(currentIdx >= 0 ? currentIdx + 1 : (createChild ? siblings.length + 1 : 1));
         }
         parentSelect.addEventListener('change', updatePosRange);
@@ -552,9 +553,7 @@
         const labels = [...header.querySelectorAll('div, span')].filter(element => !element.closest('.thk-native-folder-tools'));
         return list.find(category => labels.some(label => label.textContent.trim() === category.name))?.id || '';
     }
-    // Keep React's DOM intact. Folder branches follow API order; room rows rank
-    // pinned and unread chats first, using API order to break ties,
-    // with every child branch before the parent's own room list.
+    // Put every child branch before its parent's room list. Chatwork orders the room rows.
     function folderLayout(tree) {
         const result = [];
         let order = 0;
@@ -641,15 +640,43 @@
             heading.style.order = originalOrder; rootHeadings.delete(heading);
         }
     }
+    function mountFolderFlow(headers) {
+        let container = headers.values().next().value?.parentElement || null;
+        for (const header of headers) {
+            while (container && !container.contains(header)) container = container.parentElement;
+        }
+        if (folderContainer !== container) {
+            folderContainer?.classList.remove('thk-native-folder-list');
+            folderContainer = container;
+        }
+        if (container) folderClass(container, 'thk-native-folder-list');
+
+        // CSS order only compares flex siblings. Flatten native wrappers visually
+        // so headers and room lists can interleave without moving React nodes.
+        const wrappers = new Set();
+        for (const header of headers) {
+            for (let wrapper = header.parentElement; wrapper && wrapper !== container && !wrappers.has(wrapper); wrapper = wrapper.parentElement) {
+                wrappers.add(wrapper);
+            }
+        }
+        for (const wrapper of folderWrappers) if (!wrappers.has(wrapper)) {
+            wrapper.classList.remove('thk-native-folder-wrapper'); folderWrappers.delete(wrapper);
+        }
+        for (const wrapper of wrappers) {
+            folderClass(wrapper, 'thk-native-folder-wrapper'); folderWrappers.add(wrapper);
+        }
+    }
     function mountSharedRoomScroll(host, layout) {
         const scrollHosts = new Set(), flow = new Set(), dividers = new Set(), ordered = new Set();
-        const headers = [...managed.keys()], roots = [...rootLists.keys()];
-        let common = headers[0]?.parentElement;
+        const roots = [...rootLists.keys()];
+        let common = folderContainer;
         while (common && !roots.every(rooms => common.contains(rooms))) common = common.parentElement;
-        if (host && headers.length && roots.length && common && host.contains(common)) {
+        if (host && folderContainer && roots.length && common && host.contains(common)) {
             scrollHosts.add(common);
-            const areas = [...headers.map(header => ({element:header, order:0})), ...roots.map((rooms,index) => ({element:rooms, order:layout.length * 2 + index + 1}))];
+            const areas = [{element:folderContainer, order:0}, ...roots.map((rooms,index) => ({element:rooms, order:layout.length * 2 + index + 1}))];
             for (const {element, order} of areas) {
+                if (element === common) continue;
+                if (element === folderContainer) flow.add(element);
                 let branch = element;
                 for (let parent = element.parentElement; parent && parent !== common; parent = parent.parentElement) {
                     flow.add(parent); branch = parent;
@@ -740,10 +767,10 @@
             if (header.parentElement?.closest('[role="button"][aria-expanded]')) return;
             const id = headerCategoryId(header, list); if (id) native.set(id, header);
         });
-        const active = new Set(), activeContainers = new Set();
+        const active = new Set();
         for (const folder of layout) {
             const header = native.get(folder.id); if (!header) continue;
-            active.add(header); activeContainers.add(header.parentElement);
+            active.add(header);
             let state = managed.get(header);
             if (state && state.id !== folder.id) { clearState(header, state); managed.delete(header); state = null; }
             if (!state) {
@@ -785,8 +812,7 @@
             }
         }
         for (const [header, state] of managed) if (!active.has(header)) { clearState(header, state); managed.delete(header); }
-        for (const container of containers) if (!activeContainers.has(container)) { container.classList.remove('thk-native-folder-list'); containers.delete(container); }
-        for (const container of activeContainers) { folderClass(container, 'thk-native-folder-list'); containers.add(container); }
+        mountFolderFlow(active);
         const merge = isMergeEnabled();
         mountRootRooms(merge ? host : null, list, layout);
         mountSharedRoomScroll(merge ? host : null, layout);
