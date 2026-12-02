@@ -87,7 +87,7 @@ api.selectMentionItem(state.mentionFilteredList[0]);
 assert.equal(editor.value, 'Hello [To:10] Nguyễn Văn An\n rest', 'Preserve text after caret');
 assert.equal(type('@tat ca').mentionFilteredList[0].id, 'all');
 api.selectMentionItem(api.state().mentionFilteredList[0]);
-assert.equal(editor.value, '[To:all] ALL\n');
+assert.equal(editor.value, '[toall]\n');
 assert.equal(type(editor.value + '@all').mentionDropdownEl.children[0].attrs.tagged, true);
 type('@an'); window.location.hash = '#!rid2'; api.selectMentionItem({ id: '10', name: 'An' });
 assert.equal(editor.value, '@an', 'Stale room selection must not insert');

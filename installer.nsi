@@ -6,7 +6,7 @@
 
 ; ── App info ──────────────────────────────────────────────────────────────────
 !ifndef APP_VERSION
-!define APP_VERSION "2.26.20"
+!define APP_VERSION "2.26.21"
 !endif
 
 Name "THK-Chat"

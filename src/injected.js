@@ -1878,7 +1878,7 @@
         if (!chatText) return;
         const start = chatText.selectionStart;
         const end = chatText.selectionEnd;
-        insertTextAtRange(start, end, '[To:all] ALL\n', '[To:all] ALL\n'.length);
+        insertTextAtRange(start, end, '[toall]\n', '[toall]\n'.length);
     }
 
     // ── 11. Room Members & Inline Mention Autocomplete ─────────────────────────
@@ -1934,7 +1934,11 @@
     }
 
     function getTaggedMemberIds(text) {
-        return new Set(Array.from(text.matchAll(/\[To:(all|\d+)\]/g), match => match[1]));
+        const ids = new Set();
+        for (const match of text.matchAll(/\[(toall)\]|\[To:(all|\d+)\]/gi)) {
+            ids.add((match[1] ? 'all' : match[2]).toLowerCase());
+        }
+        return ids;
     }
 
     let mentionDropdownEl = null;
@@ -1963,7 +1967,7 @@
         const cursorPos = chatText.selectionStart;
         let replacement = '';
         if (item.isAll) {
-            replacement = '[To:all] ALL\n';
+            replacement = '[toall]\n';
         } else {
             replacement = `[To:${item.id}] ${item.name}\n`;
         }
