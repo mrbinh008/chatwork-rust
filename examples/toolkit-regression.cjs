@@ -103,10 +103,13 @@ uiDocument = {
 };
 uiDocument.documentElement=new UINode('html');uiDocument.documentElement.lang='vi';
 uiDocument.head=new UINode('head');uiDocument.body=new UINode('body');uiDocument.documentElement.append(uiDocument.head,uiDocument.body);
+const roomInfo=new UINode('div');roomInfo.className='roomMainContent__roomInfo';
+const roomDescription=new UINode('section');roomDescription.className='roomDescription';
+roomInfo.append(roomDescription);
 const toolbar=new UINode('li');toolbar.id='thk-toolbar-inline';
-const leave=new UINode('button');leave.id='thkBtnLeaveRequest';toolbar.append(leave);
+const staleLeave=new UINode('button');staleLeave.id='thkBtnLeaveRequest';toolbar.append(staleLeave);
 const editor=new UINode('textarea');editor.id='_chatText';editor.value='Hello ';editor.setSelectionRange(6,6);
-uiDocument.body.append(toolbar,editor);editor.focus();
+uiDocument.body.append(toolbar,editor,roomInfo);editor.focus();
 const uiStore=new Map();
 let transferBlob, transferDownloads=[], transferImports=[], mergeEnabled=true, mergeSettingsError=false, mergeChanges=[], roomMounts=0, sidebarScrolling=false, uiObserver, ipcMessages=[];
 const uiTimers=[];
@@ -124,16 +127,24 @@ class TransferURL extends URL {
 }
 const uiContext=vm.createContext({window:uiWindow,document:uiDocument,navigator:{language:'vi'},localStorage:{getItem:key=>uiStore.get(key)??null,setItem:(key,value)=>uiStore.set(key,value)},Intl,URL:TransferURL,Blob,Event:UIEvent,NodeFilter:{SHOW_TEXT:4},MutationObserver:class{constructor(callback){uiObserver=callback;}observe(){}},setInterval(){},setTimeout(callback,delay){uiTimers.push({callback,delay});return uiTimers.length;},console});
 vm.runInContext(source,uiContext);uiDocument.listeners.DOMContentLoaded.forEach(fn=>fn());
-assert.equal(toolbar.children.length,3,'Toolkit compose actions share existing toolbar');
+assert.equal(toolbar.children.length,2,'Toolkit compose actions share existing toolbar without leave button');
+assert.equal(toolbar.querySelector('#thkBtnLeaveRequest'),null,'Stale leave button is removed from compose toolbar');
 assert.equal(uiDocument.getElementById('thkToolkit-settings'),null,'Settings button removed from chat compose toolbar');
-assert.equal(leave.hidden,false,'Leave button appears in attendance room');
+const leavePanel=uiDocument.getElementById('thk-leave-room-panel');
+assert.ok(leavePanel,'Leave mini app panel mounts in roomMainContent__roomInfo for attendance room');
+assert.equal(roomInfo.children[0],leavePanel,'Leave mini app panel is placed at top of roomMainContent__roomInfo above room description');
+assert.equal(roomInfo.children[1],roomDescription);
+assert.equal(leavePanel.querySelector('#thkBtnLeaveRequest').hidden,false,'Leave button appears in room info panel');
+assert.equal(leavePanel.querySelector('.thk-room-info-leave-label').textContent,'Tạo đơn nghỉ / Báo bận');
+assert.equal(leavePanel.querySelector('.thk-room-info-leave-key').textContent,'Ctrl+Shift+L');
 assert.equal(uiDocument.getElementById('thkToolkit-pr').hidden,true,'PR button hidden outside review room');
 uiWindow.CW.application.domainServiceContext.roomService.roomRepository.entities[7].name.value='【HN】Source Code Review';
 // Re-run toolbar sync through settings action after changing room.
 uiWindow.__thkToolkit.openSettings();
 let dialog=uiDocument.getElementById('thk-toolkit-panel');
 let language=dialog.querySelector('select');language.value='vi';language.dispatchEvent(new UIEvent('change'));
-assert.equal(leave.hidden,true);assert.equal(uiDocument.getElementById('thkToolkit-pr').hidden,false);
+assert.equal(uiDocument.getElementById('thk-leave-room-panel'),null,'Leave mini app panel is removed outside attendance room');
+assert.equal(uiDocument.getElementById('thkToolkit-pr').hidden,false);
 dialog=uiDocument.getElementById('thk-toolkit-panel');
 assert.equal(dialog.querySelectorAll('select').length,2,'Language select and shortcut scope select');
 const iconCards = dialog.querySelectorAll('.thk-app-icon-card');
@@ -191,7 +202,7 @@ uiDocument.getElementById('thkToolkit-pr').click();
 assert.ok(editor.value.includes('Project name: Chatwork\nPull Request: '));
 assert.equal(editor.selectionStart,editor.value.lastIndexOf('Pull Request: ')+'Pull Request: '.length,'Skip remembered project field');
 assert.equal(uiDocument.getElementById('thk-toolkit-panel'),null);
-assert.equal(toolbar.children.length,3,'Repeated setup does not duplicate buttons');
+assert.equal(toolbar.children.length,2,'Repeated setup does not duplicate buttons');
 assert.equal(uiDocument.getElementById('thkToolkit-compact'),null,'Compact mode removed');
 
 // Custom shortkey configuration tests
@@ -216,11 +227,104 @@ codeShortcutButton.remove();
 
 let miniAppOpens = 0;
 uiWindow.__thk_openLeaveMiniApp = () => { miniAppOpens++; };
-leave.remove();
+// Announcement / read-only mode: no compose toolbar and no chat textarea.
+uiWindow.CW.application.domainServiceContext.roomService.roomRepository.entities[7].name.value='Attendance infor_THKHN';
+toolbar.remove();
+editor.remove();
+uiObserver();
+uiTimers.shift().callback();
+const readOnlyPanel = uiDocument.getElementById('thk-leave-room-panel');
+assert.ok(readOnlyPanel && readOnlyPanel.parentNode === roomInfo, 'Leave mini app mounts in roomMainContent__roomInfo even when compose toolbar is absent (announcement mode)');
+uiDocument.getElementById('thkBtnLeaveRequest').click();
+assert.equal(miniAppOpens, 1, 'Clicking room info leave button opens attendance mini app');
+
+// Horizontal flex row roomInfo (e.g. resizer + vertical content wrapper) mounts inside the vertical content column.
+const rowRoomInfo = new UINode('div'); rowRoomInfo.className = 'roomMainContent__roomInfo';
+const resizer = new UINode('div'); resizer.className = 'resizer';
+const colContent = new UINode('div'); colContent.className = 'roomInfoBody';
+const colDesc = new UINode('section'); colDesc.className = 'roomDescription';
+colContent.append(colDesc);
+rowRoomInfo.append(resizer, colContent);
+roomInfo.remove();
+uiDocument.body.append(rowRoomInfo);
+uiWindow.getComputedStyle = node => {
+    if (node === rowRoomInfo) return { display: 'flex', flexDirection: 'row', color: 'rgb(32, 33, 36)', fontFamily: 'system-ui', backgroundColor: 'rgb(255, 255, 255)' };
+    if (node === colContent) return { display: 'flex', flexDirection: 'column', color: 'rgb(32, 33, 36)', fontFamily: 'system-ui', backgroundColor: 'rgb(255, 255, 255)' };
+    return { display: 'block', color: 'rgb(32, 33, 36)', fontFamily: 'system-ui', backgroundColor: 'rgb(255, 255, 255)' };
+};
+uiObserver();
+uiTimers.shift().callback();
+assert.equal(colContent.children[0].id, 'thk-leave-room-panel', 'Row-flex roomInfo mounts leave panel inside the vertical content column');
+delete uiWindow.getComputedStyle;
+rowRoomInfo.remove();
+
+// Native Chatwork roomInfo tree: mounts inside #_subContentAreaContent without touching outer fixed-height panes.
+const cwRoomInfo = new UINode('div'); cwRoomInfo.className = 'roomMainContent__roomInfo';
+const subContent = new UINode('div'); subContent.id = '_subContent'; subContent.className = 'roomInformationContentContainer _subColumnForAd';
+const subArea = new UINode('div'); subArea.id = '_subContentArea'; subArea.style.setProperty('height', '613px');
+const subBody = new UINode('div'); subBody.id = '_subContentAreaContent'; subBody.className = '_subColumnContentsForAd';
+const subJoin = new UINode('div'); subJoin.id = '_subJoinRequestArea';
+const subAi = new UINode('div'); subAi.id = '_subAiArea';
+const subDesc = new UINode('div'); subDesc.id = '_subRoomInfoArea'; subDesc.className = 'roomDescription';
+const subTask = new UINode('div'); subTask.id = '_roomTask'; subTask.className = 'roomTask';
+const liveNotif = new UINode('div'); liveNotif.id = '_liveNotification';
+subBody.append(subJoin, subAi, subDesc, subTask);
+subArea.append(subBody);
+subContent.append(subArea);
+cwRoomInfo.append(subContent, liveNotif);
+uiDocument.body.append(cwRoomInfo);
+uiObserver();
+uiTimers.shift().callback();
+assert.equal(subBody.children[0].id, 'thk-leave-room-panel', 'Mounts at top of #_subContentAreaContent above native room info panes');
+assert.equal(subBody.children[1], subJoin);
+assert.equal(cwRoomInfo.children.length, 2, 'Does not inject sibling next to #_subContent / #_liveNotification');
+assert.equal(cwRoomInfo.style.getPropertyValue('padding-top'), '', 'Does not mutate roomMainContent__roomInfo inline padding');
+assert.equal(subContent.style.getPropertyValue('max-height'), '', 'Does not clamp #_subContent height');
+assert.equal(subArea.style.getPropertyValue('height'), '613px', 'Preserves Chatwork inline height on #_subContentArea');
+uiWindow.CW.application.domainServiceContext.roomService.roomRepository.entities[7].name.value = 'Other room';
+uiObserver();
+uiTimers.shift().callback();
+assert.equal(uiDocument.getElementById('thk-leave-room-panel'), null, 'Removes panel cleanly when leaving attendance room');
+cwRoomInfo.remove();
+
+// Fallback when #_subContentAreaContent is absent: mounts inside scrollable ancestor of roomDescription.
+const renamedRoomInfo = new UINode('div'); renamedRoomInfo.className = 'roomMainContent__roomInfo';
+const outerBox = new UINode('div');
+const scrollBox = new UINode('div');
+const renamedDesc = new UINode('section'); renamedDesc.className = 'roomDescription';
+scrollBox.append(renamedDesc);
+outerBox.append(scrollBox);
+renamedRoomInfo.append(outerBox);
+uiDocument.body.append(renamedRoomInfo);
+uiWindow.getComputedStyle = node => {
+    if (node === scrollBox) return { display: 'block', overflowY: 'auto', color: 'rgb(32, 33, 36)', fontFamily: 'system-ui', backgroundColor: 'rgb(255, 255, 255)' };
+    return { display: 'block', overflowY: 'visible', color: 'rgb(32, 33, 36)', fontFamily: 'system-ui', backgroundColor: 'rgb(255, 255, 255)' };
+};
+uiWindow.CW.application.domainServiceContext.roomService.roomRepository.entities[7].name.value = 'Attendance infor_THKHN';
+uiObserver();
+uiTimers.shift().callback();
+assert.equal(scrollBox.children[0].id, 'thk-leave-room-panel', 'Fallback mounts inside scrollable ancestor of roomDescription');
+renamedRoomInfo.remove();
+delete uiWindow.getComputedStyle;
+
+// Keyboard shortcut still opens the mini app when roomMainContent__roomInfo is absent/collapsed.
+uiObserver();
+uiTimers.shift().callback();
+assert.equal(uiDocument.getElementById('thk-leave-room-panel'), null, 'Panel cleans up when roomInfo column is absent');
 const leaveKeyEvent = new UIEvent('keydown', {key:'l',ctrlKey:true,metaKey:false,shiftKey:true,altKey:false});
 assert.equal(uiWindow.__thk_matchCustomShortkey(leaveKeyEvent), true);
-assert.equal(miniAppOpens, 1, 'Leave shortcut opens attendance mini app even without toolbar button');
-toolbar.prepend(leave);
+assert.equal(miniAppOpens, 2, 'Leave shortcut opens attendance mini app even without roomInfo panel');
+
+// Restore toolbar, editor and roomInfo for subsequent checks; verify language + custom shortkey badge update.
+uiDocument.body.append(toolbar, editor, roomInfo);
+uiWindow.__thkToolkit.setShortkey('leave', 'Ctrl+Alt+L');
+uiWindow.__thkToolkit.openSettings();
+dialog = uiDocument.getElementById('thk-toolkit-panel');
+language = dialog.querySelector('select'); language.value = 'en'; language.dispatchEvent(new UIEvent('change'));
+assert.equal(uiDocument.getElementById('thk-leave-room-panel').querySelector('.thk-room-info-leave-label').textContent, 'Create leave request');
+assert.equal(uiDocument.getElementById('thk-leave-room-panel').querySelector('.thk-room-info-leave-key').textContent, 'Ctrl+Alt+L');
+language = uiDocument.getElementById('thk-toolkit-panel').querySelector('select'); language.value = 'vi'; language.dispatchEvent(new UIEvent('change'));
+uiWindow.__thkToolkit.close();
 
 assert.ok(uiWindow.__thkToolkit.getAllRooms().length > 0);
 assert.equal(uiWindow.__thkToolkit.getRoomTree().length, 0, 'No standalone room tree is fabricated without native categories');

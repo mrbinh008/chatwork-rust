@@ -5,9 +5,9 @@
         en: { emoji:'Recent emoji', settings:'THK-Chat settings', pr:'Create Pull Request', close:'Close', insert:'Insert into chat', copy:'Copy', copied:'Copied', project:'Project', title:'Title', url:'Pull Request URL', description:'Description', language:'Language', recentCount:'Recent emoji count', recent:'Recent', common:'Emoji', missing:'Complete all fields and enter a valid http/https link.', leave:'Create leave request' },
         ja: { emoji:'最近の絵文字', settings:'THK-Chat設定', pr:'プルリクエスト作成', close:'閉じる', insert:'チャットに挿入', copy:'コピー', copied:'コピーしました', project:'プロジェクト', title:'タイトル', url:'プルリクエストURL', description:'変更内容', language:'言語', recentCount:'最近の絵文字の表示数', recent:'最近使用', common:'絵文字', missing:'すべての項目を入力し、有効なhttp/httpsリンクを指定してください。', leave:'休暇申請を作成' }
     };
-    Object.assign(translations.vi, { files:'Quản lý file', shortcuts:'Shortcut hiển thị trong nhóm', shortcutHint:'Ẩn/hiện nút trên thanh soạn tin và cấu hình phím tắt.', scope:'Áp dụng cho', allRooms:'Tất cả các nhóm', thisRoom:'Nhóm hiện tại', inherit:'Dùng thiết lập chung', updates:'Kiểm tra cập nhật app', info:'Info', infoTitle:'Info có tiêu đề', code:'Code', hr:'Đường kẻ', preview:'Xem trước', customKey:'Phím tắt', pressKey:'Bấm phím...', noKey:'Chưa gán', roomTree:'Cây thư mục phòng', addFolder:'+ Thư mục', folderName:'Tên thư mục', parentFolder:'Thư mục cha', rootFolder:'[Thư mục gốc]', selectRooms:'Chọn phòng đưa vào thư mục', save:'Lưu', delete:'Xóa', edit:'Sửa' });
-    Object.assign(translations.en, { files:'Files', shortcuts:'Group toolbar shortcuts', shortcutHint:'Choose toolbar buttons and configure shortcuts.', scope:'Apply to', allRooms:'All groups', thisRoom:'This group', inherit:'Use global settings', updates:'Check for app updates', info:'Info', infoTitle:'Info with title', code:'Code', hr:'Divider', preview:'Preview', customKey:'Shortcut key', pressKey:'Press key...', noKey:'None', roomTree:'Room folders', addFolder:'+ Folder', folderName:'Folder name', parentFolder:'Parent folder', rootFolder:'[Root folder]', selectRooms:'Select rooms', save:'Save', delete:'Delete', edit:'Edit' });
-    Object.assign(translations.ja, { files:'ファイル管理', shortcuts:'グループのツールバー', shortcutHint:'ツールバーボタンの表示とショートカットキーを設定します。', scope:'適用範囲', allRooms:'すべてのグループ', thisRoom:'このグループ', inherit:'共通設定を使用', updates:'アプリの更新を確認', info:'Info', infoTitle:'タイトル付きInfo', code:'Code', hr:'区切り線', preview:'プレビュー', customKey:'ショートカット', pressKey:'キーを押してください...', noKey:'未設定', roomTree:'ルームフォルダ', addFolder:'+ フォルダ', folderName:'フォルダ名', parentFolder:'親フォルダ', rootFolder:'[ルートフォルダ]', selectRooms:'ルームを選択', save:'保存', delete:'削除', edit:'編集' });
+    Object.assign(translations.vi, { files:'Quản lý file', shortcuts:'Shortcut hiển thị trong nhóm', shortcutHint:'Ẩn/hiện nút công cụ, mini app xin nghỉ ở cột thông tin phòng và cấu hình phím tắt.', scope:'Áp dụng cho', allRooms:'Tất cả các nhóm', thisRoom:'Nhóm hiện tại', inherit:'Dùng thiết lập chung', updates:'Kiểm tra cập nhật app', info:'Info', infoTitle:'Info có tiêu đề', code:'Code', hr:'Đường kẻ', preview:'Xem trước', customKey:'Phím tắt', pressKey:'Bấm phím...', noKey:'Chưa gán', roomTree:'Cây thư mục phòng', addFolder:'+ Thư mục', folderName:'Tên thư mục', parentFolder:'Thư mục cha', rootFolder:'[Thư mục gốc]', selectRooms:'Chọn phòng đưa vào thư mục', save:'Lưu', delete:'Xóa', edit:'Sửa' });
+    Object.assign(translations.en, { files:'Files', shortcuts:'Group toolbar shortcuts', shortcutHint:'Choose toolbar buttons, the room info leave mini app, and shortcut keys.', scope:'Apply to', allRooms:'All groups', thisRoom:'This group', inherit:'Use global settings', updates:'Check for app updates', info:'Info', infoTitle:'Info with title', code:'Code', hr:'Divider', preview:'Preview', customKey:'Shortcut key', pressKey:'Press key...', noKey:'None', roomTree:'Room folders', addFolder:'+ Folder', folderName:'Folder name', parentFolder:'Parent folder', rootFolder:'[Root folder]', selectRooms:'Select rooms', save:'Save', delete:'Delete', edit:'Edit' });
+    Object.assign(translations.ja, { files:'ファイル管理', shortcuts:'グループのツールバー', shortcutHint:'ツールバーボタン・ルーム情報欄の休暇申請ミニアプリの表示とショートカットキーを設定します。', scope:'適用範囲', allRooms:'すべてのグループ', thisRoom:'このグループ', inherit:'共通設定を使用', updates:'アプリの更新を確認', info:'Info', infoTitle:'タイトル付きInfo', code:'Code', hr:'区切り線', preview:'プレビュー', customKey:'ショートカット', pressKey:'キーを押してください...', noKey:'未設定', roomTree:'ルームフォルダ', addFolder:'+ フォルダ', folderName:'フォルダ名', parentFolder:'親フォルダ', rootFolder:'[ルートフォルダ]', selectRooms:'ルームを選択', save:'保存', delete:'削除', edit:'編集' });
     Object.assign(translations.vi, { addChildFolder:'+ Thư mục con', folderTreeHint:'Tạo thư mục cha, rồi bấm “+ Thư mục con” để nhóm các phòng theo từng nhánh.', folderParentMissing:'Thư mục cha không còn tồn tại. Hãy chọn lại thư mục cha.' });
     Object.assign(translations.en, { addChildFolder:'+ Subfolder', folderTreeHint:'Create a parent folder, then choose “+ Subfolder” to organize rooms into branches.', folderParentMissing:'The parent folder no longer exists. Choose another parent.' });
     Object.assign(translations.ja, { addChildFolder:'+ 子フォルダ', folderTreeHint:'親フォルダを作成し、「+ 子フォルダ」でルームを階層ごとに整理できます。', folderParentMissing:'親フォルダが見つかりません。別の親フォルダを選択してください。' });
@@ -495,8 +495,9 @@
                         recording = false;
                         keyBadge.classList.remove('recording');
                         setShortkey(name, '');
-                        keyBadge.textContent = t('noKey');
+                        keyBadge.textContent = getShortkeys()[name] || t('noKey');
                         window.removeEventListener('keydown', onKeyRecord, true);
+                        syncToolbar();
                         status.textContent = settingMessages[getLanguage()]['saved'];
                         return;
                     }
@@ -507,6 +508,7 @@
                         setShortkey(name, combo);
                         keyBadge.textContent = combo;
                         window.removeEventListener('keydown', onKeyRecord, true);
+                        syncToolbar();
                         status.textContent = settingMessages[getLanguage()]['saved'];
                     }
                 };
@@ -773,17 +775,122 @@
             syncToolbar();
         }, 80);
     }
+    const leaveMiniAppIconSvg = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line><path d="M9 16l2 2 4-4"></path></svg>';
+    const leaveMiniAppExternalSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>';
+    const roomInfoSectionSelector = 'section, .roomDescription, #_roomDescription, #_subRoomInfoArea, #_subRoomDescriptionArea, .roomTask, #_roomTask, #_subRoomTaskArea, [class*="roomDescription"], [class*="roomTask"], [data-testid="room-description"]';
+    function formatShortcutDisplay(combo) {
+        if (!combo || typeof combo !== 'string') return '';
+        const isMac = navigator.platform?.toUpperCase().includes('MAC');
+        return isMac ? combo.replace(/\bCtrl\b/g, 'Cmd') : combo;
+    }
+    function findRoomInfoContainer() {
+        const selectors = ['.roomMainContent__roomInfo', '#roomMainContent__roomInfo', '[class*="roomMainContent__roomInfo"]'];
+        const scopes = [document.getElementById('CurrentSelectedRoom'), document].filter(Boolean);
+        for (const scope of scopes) {
+            for (const selector of selectors) {
+                const nodes = [...(scope.querySelectorAll?.(selector) || [])];
+                if (!nodes.length) continue;
+                if (typeof window.getComputedStyle === 'function') {
+                    const visible = nodes.find(node => window.getComputedStyle(node)?.display !== 'none');
+                    if (visible) return visible;
+                }
+                return nodes[0];
+            }
+        }
+        return null;
+    }
+    function isRoomInfoSection(node) {
+        return !!node?.matches?.(roomInfoSectionSelector);
+    }
+    function getRoomInfoMountTarget(roomInfo) {
+        if (!roomInfo) return null;
+        const nativeBody = roomInfo.querySelector?.('#_subContentAreaContent, ._subColumnContentsForAd');
+        if (nativeBody) return nativeBody;
+        const section = roomInfo.querySelector?.(roomInfoSectionSelector);
+        if (section && typeof window.getComputedStyle === 'function') {
+            for (let parent = section.parentElement; parent && parent !== roomInfo; parent = parent.parentElement) {
+                if (isRoomInfoSection(parent)) continue;
+                const ovY = window.getComputedStyle(parent)?.overflowY || '';
+                if (ovY === 'auto' || ovY === 'scroll') return parent;
+            }
+        }
+        if (typeof window.getComputedStyle !== 'function') return roomInfo;
+        const style = window.getComputedStyle(roomInfo);
+        const display = style?.display || '';
+        const children = [...(roomInfo.children || [])].filter(child => child.id !== 'thk-leave-room-panel');
+        if ((display === 'flex' || display === 'inline-flex') && String(style.flexDirection || '').startsWith('row')) {
+            const content = children.find(child => !isRoomInfoSection(child) && child.querySelector?.(roomInfoSectionSelector))
+                || children.find(child => {
+                    if (isRoomInfoSection(child)) return false;
+                    const cs = window.getComputedStyle(child);
+                    return (cs?.display === 'flex' || cs?.display === 'inline-flex') && String(cs.flexDirection || '').startsWith('column');
+                });
+            if (content) return content;
+        }
+        return roomInfo;
+    }
+    function syncLeaveMiniAppPanel() {
+        const visible = shortcutVisible('leave');
+        const roomInfo = visible ? findRoomInfoContainer() : null;
+        const target = roomInfo ? getRoomInfoMountTarget(roomInfo) : null;
+        let container = document.getElementById('thk-leave-room-panel');
+        if (!visible || !target) {
+            container?.remove();
+            return;
+        }
+        if (!container) {
+            container = element('section', 'thk-room-info-leave');
+            container.id = 'thk-leave-room-panel';
+            const header = element('div', 'thk-room-info-leave-header');
+            const heading = element('span', 'thk-room-info-leave-title', 'THK Quick Leave');
+            const keyBadge = element('kbd', 'thk-room-info-leave-key');
+            header.append(heading, keyBadge);
+            const launch = button('', () => window.__thk_openLeaveMiniApp?.(), 'thk-room-info-leave-btn');
+            launch.id = 'thkBtnLeaveRequest';
+            const icon = element('span', 'thk-room-info-leave-icon');
+            icon.setAttribute('aria-hidden', 'true');
+            icon.innerHTML = leaveMiniAppIconSvg;
+            const label = element('span', 'thk-room-info-leave-label');
+            const arrow = element('span', 'thk-room-info-leave-arrow');
+            arrow.setAttribute('aria-hidden', 'true');
+            arrow.innerHTML = leaveMiniAppExternalSvg;
+            launch.append(icon, label, arrow);
+            container.append(header, launch);
+        }
+        const leaveLabel = t('leave');
+        const shortcutText = formatShortcutDisplay(getShortkeys().leave);
+        const tooltip = shortcutText ? leaveLabel + ' (' + shortcutText + ')' : leaveLabel;
+        if (container.getAttribute('aria-label') !== leaveLabel) container.setAttribute('aria-label', leaveLabel);
+        const keyBadge = container.querySelector('.thk-room-info-leave-key');
+        if (keyBadge) {
+            if (keyBadge.textContent !== shortcutText) keyBadge.textContent = shortcutText;
+            const hideKey = !shortcutText;
+            if (keyBadge.hidden !== hideKey) keyBadge.hidden = hideKey;
+        }
+        const launch = container.querySelector('#thkBtnLeaveRequest');
+        if (launch) {
+            if (launch.title !== tooltip) launch.title = tooltip;
+            if (launch.getAttribute('aria-label') !== tooltip) launch.setAttribute('aria-label', tooltip);
+            if (launch.hidden) launch.hidden = false;
+            const label = launch.querySelector('.thk-room-info-leave-label');
+            if (label && label.textContent !== leaveLabel) label.textContent = leaveLabel;
+        }
+        if (container.hidden) container.hidden = false;
+        if (container.parentNode !== target || target.children[0] !== container) {
+            target.prepend(container);
+        }
+    }
     function syncToolbar() {
         syncCoreTheme();
         localize();
         mountRoomTree();
         document.getElementById('thk-header-settings')?.remove();
         const toolbar = document.getElementById('thk-toolbar-inline');
+        toolbar?.querySelector('#thkBtnLeaveRequest')?.remove();
+        syncLeaveMiniAppPanel();
         if (!toolbar) return;
         toolbar.querySelector('#thkToolkit-emoji')?.remove();
         toolbar.querySelector('#thkToolkit-settings')?.remove();
-        const leave = toolbar.querySelector('#thkBtnLeaveRequest');
-        if (leave && leave.title !== t('leave')) leave.title = t('leave');
         const actions = [
             ['pr', '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><path d="M13 6h3a2 2 0 0 1 2 2v7"></path><line x1="6" y1="9" x2="6" y2="21"></line></svg>', insertPullRequest],
             ['files', '<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>', () => window.__thkFiles?.open()]
@@ -809,7 +916,7 @@
     }
     function syncCoreTheme() {
         if (typeof window.getComputedStyle !== 'function') return;
-        const chat = getEditor(); if (!chat) return;
+        const chat = getEditor() || findRoomInfoContainer(); if (!chat) return;
         const style = window.getComputedStyle(chat);
         const root = document.documentElement.style;
         const set = (key,value) => { if (value && root.getPropertyValue(key) !== value) root.setProperty(key,value); };
@@ -853,7 +960,7 @@
         if (observer) observer.observe(document.body, {childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['data-pinned','data-sticky','data-unread-count','data-mention-count','aria-pressed']});
         if (typeof window.addEventListener === 'function') {
             window.addEventListener('hashchange', () => { closePanel?.(); syncToolbar(); });
-            window.addEventListener('storage', event => { if (event.key?.startsWith('thk-toolkit.toolbar')) syncToolbar(); });
+            window.addEventListener('storage', event => { if (event.key?.startsWith('thk-toolkit.toolbar') || event.key === 'thk-toolkit.shortkeys') syncToolbar(); });
             window.addEventListener('keydown', e => {
                 if ((e.ctrlKey || e.metaKey) && e.key === ',') {
                     e.preventDefault();

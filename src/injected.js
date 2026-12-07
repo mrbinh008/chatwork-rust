@@ -1034,14 +1034,6 @@
 .thk-icon-btn:active {
     transform: scale(0.93) !important;
 }
-.thk-icon-btn.thk-btn-req {
-    color: #4f46e5 !important;
-}
-.thk-icon-btn.thk-btn-req:hover {
-    background: #e0e7ff !important;
-    color: #3730a3 !important;
-    border-color: #c7d2fe !important;
-}
 .thk-icon-btn.thk-btn-preview {
     color: #059669 !important;
 }
@@ -1615,14 +1607,6 @@
         color: #58a6ff !important;
         border-color: rgba(255, 255, 255, 0.15) !important;
     }
-    .thk-icon-btn.thk-btn-req {
-        color: #818cf8 !important;
-    }
-    .thk-icon-btn.thk-btn-req:hover {
-        background: #1e1b4b !important;
-        color: #a5b4fc !important;
-        border-color: #4338ca !important;
-    }
     .thk-icon-btn.thk-btn-preview {
         color: #34d399 !important;
     }
@@ -2137,9 +2121,6 @@
             <button type="button" class="thk-icon-btn" id="thkBtnHr" title="Đường kẻ ngang [hr] (Ctrl+H / Cmd+H)">
                 ${formattingIcons[3]}
             </button>
-            <button type="button" class="thk-icon-btn thk-btn-req" id="thkBtnLeaveRequest" title="Tạo đơn nghỉ / Báo bận (Ctrl+Shift+L / Cmd+Shift+L)">
-                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line><path d="M9 16l2 2 4-4"></path></svg>
-            </button>
             <button type="button" class="thk-icon-btn thk-btn-preview" id="thkBtnMarkdownPreview" title="Xem trước tin nhắn (Ctrl+Shift+P / Cmd+Shift+P)">
                 ${formattingIcons[4]}
             </button>
@@ -2152,7 +2133,6 @@
         group.querySelector('#thkBtnInfoTitle').addEventListener('click', () => wrapInfo(true));
         group.querySelector('#thkBtnCode').addEventListener('click', wrapCode);
         group.querySelector('#thkBtnHr').addEventListener('click', insertHr);
-        group.querySelector('#thkBtnLeaveRequest').addEventListener('click', openLeaveRequestModal);
         group.querySelector('#thkBtnMarkdownPreview').addEventListener('click', openMarkdownPreviewModal);
         const transBtn = group.querySelector('#thkBtnTranslatePage');
         if (transBtn) {

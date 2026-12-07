@@ -4,7 +4,7 @@
 
 Windows sử dụng **Rust + WebView2**; macOS sử dụng **Swift + AppKit + WKWebView**. Ứng dụng dùng WebView của hệ thống, không đóng gói Electron hoặc Node.js để chạy.
 
-**Phiên bản trong mã nguồn: 2.26.21** · [Tải ứng dụng](https://github.com/mrbinh008/chatwork-rust/releases/latest) · [Lịch sử phát hành](https://github.com/mrbinh008/chatwork-rust/releases)
+**Phiên bản trong mã nguồn: 2.26.22** · [Tải ứng dụng](https://github.com/mrbinh008/chatwork-rust/releases/latest) · [Lịch sử phát hành](https://github.com/mrbinh008/chatwork-rust/releases)
 
 ## Mục lục
 
@@ -110,9 +110,9 @@ Nguồn thành viên gồm thành viên phòng và thành viên từ các team l
 
 ### 4. Xin nghỉ phép / báo bận (Mini App Quick Leave)
 
-Bấm nút lịch trên thanh soạn tin (hoặc nhấn `Ctrl+Shift+L` / `Cmd+Shift+L`) để mở cửa sổ popup mini app **THK Quick Leave** (`https://attendance.thk-hd-hn.vn/`). Mini app chạy trong cửa sổ WebView riêng, giữ phiên đăng nhập trên thiết bị và hỗ trợ luồng đăng nhập SSO (Google Workspace) trực tiếp.
+Bấm nút **Tạo đơn nghỉ / Báo bận** trong mục **THK Quick Leave** ở cột thông tin phòng bên phải (`roomMainContent__roomInfo`) — hoặc nhấn `Ctrl+Shift+L` / `Cmd+Shift+L` — để mở cửa sổ popup mini app **THK Quick Leave** (`https://attendance.thk-hd-hn.vn/`). Mini app chạy trong cửa sổ WebView riêng, giữ phiên đăng nhập trên thiết bị, hỗ trợ đăng nhập SSO (Google Workspace) trực tiếp và vẫn truy cập được khi nhóm bật chế độ thông báo (chỉ đọc, không cho chat).
 
-Theo mặc định, nút xuất hiện trong phòng có tên chứa `Attendance infor_THKHN`. Có thể thay đổi việc hiển thị hoặc gán phím tắt trong Cài đặt.
+Theo mặc định, mục này xuất hiện trong phòng có tên chứa `Attendance infor_THKHN`. Có thể thay đổi việc hiển thị hoặc gán phím tắt trong Cài đặt.
 
 ### 5. Mẫu Pull Request
 

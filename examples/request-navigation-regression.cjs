@@ -15,6 +15,11 @@ class TestEventTarget {
 }
 const source = fs.readFileSync(path.join(__dirname, '../src/injected.js'), 'utf8');
 new vm.Script(source);
+const toolbarSlice = source.slice(
+    source.indexOf('    function createToolbarElement(isLi)'),
+    source.indexOf('    function setupQuickToolbar()')
+);
+assert.ok(!toolbarSlice.includes('thkBtnLeaveRequest'), 'Leave mini app button is no longer mounted in compose toolbar');
 const miniAppIpcMessages = [];
 const openedPopups = [];
 let toolkitClosed = 0;
