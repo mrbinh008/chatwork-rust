@@ -756,12 +756,8 @@ impl ChatworkClient {
     }
 }
 
-/// Inspect Chatwork's `{ "status": { "success": bool, "message": ..., "code": ... } }` envelope.
-pub fn check_gateway_status(json: &Value) -> Result<(), ApiError> {
-    check_gateway_status_for("gateway", json)
-}
-
-/// Inspect Chatwork's gateway status envelope with endpoint & raw status diagnostics.
+/// Inspect Chatwork's `{ "status": { "success": bool, "message": ..., "code": ... } }` envelope
+/// with endpoint & raw status diagnostics.
 pub fn check_gateway_status_for(endpoint: &str, json: &Value) -> Result<(), ApiError> {
     let Some(status) = json.get("status").and_then(Value::as_object) else {
         return Ok(());
@@ -886,30 +882,6 @@ pub fn extract_token_from_html(html: &str) -> Option<String> {
     None
 }
 
-/// Extract logged-in numeric `MYID` from Chatwork HTML.
-pub fn extract_my_id_from_html(html: &str) -> Option<u64> {
-    static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
-    let regexes = PATTERNS.get_or_init(|| {
-        vec![
-            Regex::new(r#"(?:var|let|const)?\s*MYID\s*=\s*['"]?(\d+)['"]?"#).unwrap(),
-            Regex::new(r#"["']myid["']\s*:\s*['"]?(\d+)['"]?"#).unwrap(),
-            Regex::new(r#"["']myId["']\s*:\s*['"]?(\d+)['"]?"#).unwrap(),
-        ]
-    });
-    for re in regexes {
-        if let Some(cap) = re.captures(html) {
-            if let Some(m) = cap.get(1) {
-                if let Ok(id) = m.as_str().parse::<u64>() {
-                    if id > 0 {
-                        return Some(id);
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
 fn prepare_multipart_fields(
     fields: &[(String, String)],
     access_token: &str,
@@ -947,33 +919,40 @@ mod tests {
             extract_token_from_html(html).as_deref(),
             Some("ab12cd34ef56gh78")
         );
-        assert_eq!(extract_my_id_from_html(html), Some(424242));
 
         let json_html = r#"window.__STATE__ = {"accessToken":"tok_9988776655","myId":9001};"#;
         assert_eq!(
             extract_token_from_html(json_html).as_deref(),
             Some("tok_9988776655")
         );
-        assert_eq!(extract_my_id_from_html(json_html), Some(9001));
     }
 
     #[test]
     fn check_gateway_status_classifies_token_and_session_errors() {
-        assert!(check_gateway_status(&json!({"status": {"success": true}})).is_ok());
+        assert!(check_gateway_status_for("gateway", &json!({"status": {"success": true}})).is_ok());
 
-        let token_err = check_gateway_status(&json!({
-            "status": { "success": false, "code": "INVALID_TOKEN", "message": "Invalid _t token" }
-        }));
+        let token_err = check_gateway_status_for(
+            "gateway",
+            &json!({
+                "status": { "success": false, "code": "INVALID_TOKEN", "message": "Invalid _t token" }
+            }),
+        );
         assert!(matches!(token_err, Err(ApiError::TokenInvalid(_))));
 
-        let session_err = check_gateway_status(&json!({
-            "status": { "success": false, "message": "Session expired, please login" }
-        }));
+        let session_err = check_gateway_status_for(
+            "gateway",
+            &json!({
+                "status": { "success": false, "message": "Session expired, please login" }
+            }),
+        );
         assert!(matches!(session_err, Err(ApiError::SessionExpired(_))));
 
-        let generic_err = check_gateway_status(&json!({
-            "status": { "success": false, "code": "ROOM_NOT_FOUND", "message": "Room missing" }
-        }));
+        let generic_err = check_gateway_status_for(
+            "gateway",
+            &json!({
+                "status": { "success": false, "code": "ROOM_NOT_FOUND", "message": "Room missing" }
+            }),
+        );
         assert!(matches!(generic_err, Err(ApiError::GatewayError { .. })));
 
         // Snake_case codes/messages containing `_t` (e.g. `NO_TASK`, `INVALID_TASK_ID`, `BAD_TYPE`)
@@ -983,18 +962,24 @@ mod tests {
             ("INVALID_TASK_ID", "bad_type for my_task"),
             ("UNKNOWN_CMD", "load_my_task failed"),
         ] {
-            let err = check_gateway_status(&json!({
-                "status": { "success": false, "code": code, "message": msg }
-            }));
+            let err = check_gateway_status_for(
+                "gateway",
+                &json!({
+                    "status": { "success": false, "code": code, "message": msg }
+                }),
+            );
             assert!(
                 matches!(err, Err(ApiError::GatewayError { .. })),
                 "expected GatewayError for ({code}, {msg}), got {err:?}"
             );
         }
 
-        let standalone_t_err = check_gateway_status(&json!({
-            "status": { "success": false, "message": "Missing _t parameter" }
-        }));
+        let standalone_t_err = check_gateway_status_for(
+            "gateway",
+            &json!({
+                "status": { "success": false, "message": "Missing _t parameter" }
+            }),
+        );
         assert!(matches!(standalone_t_err, Err(ApiError::TokenInvalid(_))));
     }
 

@@ -53,13 +53,6 @@ pub fn insert_hr(input: &str, start: usize, end: usize) -> FormatEdit {
     splice(input, s, e, replacement, replacement.len())
 }
 
-/// Insert `[toall]` mention.
-pub fn insert_toall(input: &str, start: usize, end: usize) -> FormatEdit {
-    let (s, e) = clamp_range(input, start, end);
-    let replacement = "[toall]\n";
-    splice(input, s, e, replacement, replacement.len())
-}
-
 /// Format THK Pull Request template, remembering the last project name.
 pub fn format_pull_request_template(project_name: &str) -> FormatEdit {
     let project = project_name.trim();

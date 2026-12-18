@@ -89,20 +89,6 @@ pub fn extract_tagged_member_ids(text: &str) -> HashSet<u64> {
     ids
 }
 
-/// Filter and rank room members + `@ALL` for an active mention query.
-pub fn filter_mention_candidates(
-    members: &[(u64, String, String)],
-    query: &str,
-    draft_text: &str,
-    my_id: u64,
-) -> Vec<MentionCandidate> {
-    let with_ids: Vec<(u64, String, String, String)> = members
-        .iter()
-        .map(|(aid, name, avatar)| (*aid, name.clone(), String::new(), avatar.clone()))
-        .collect();
-    filter_mention_candidates_with_ids(&with_ids, query, draft_text, my_id)
-}
-
 /// Filter and rank room members + `@ALL` for an active mention query, matching
 /// accent-insensitively on either `display_name` or `chatwork_id`.
 ///
@@ -212,16 +198,16 @@ mod tests {
     #[test]
     fn searches_vietnamese_names_without_accents() {
         let members = vec![
-            (10, "Nguyễn Văn Bình".to_string(), String::new()),
-            (11, "Đỗ Thị Lan".to_string(), String::new()),
-            (12, "Tanaka Taro".to_string(), String::new()),
+            (10, "Nguyễn Văn Bình".to_string(), String::new(), String::new()),
+            (11, "Đỗ Thị Lan".to_string(), String::new(), String::new()),
+            (12, "Tanaka Taro".to_string(), String::new(), String::new()),
         ];
-        let res = filter_mention_candidates(&members, "do lan", "[To:11]Đỗ Thị Lan\n", 1);
+        let res = filter_mention_candidates_with_ids(&members, "do lan", "[To:11]Đỗ Thị Lan\n", 1);
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].account_id, Some(11));
         assert!(res[0].already_tagged);
 
-        let res2 = filter_mention_candidates(&members, "binh", "", 1);
+        let res2 = filter_mention_candidates_with_ids(&members, "binh", "", 1);
         assert!(res2.iter().any(|c| c.account_id == Some(10)));
     }
 
@@ -286,10 +272,5 @@ mod tests {
         assert_eq!(by_name.len(), 1);
         assert_eq!(by_name[0].account_id, Some(10));
         assert_eq!(by_name[0].chatwork_id, "thk_binh08");
-
-        // Backward-compatible filter_mention_candidates leaves chatwork_id empty
-        let legacy = vec![(10, "Nguyễn Văn Bình".to_string(), String::new())];
-        let res = filter_mention_candidates(&legacy, "binh", "", 1);
-        assert_eq!(res[0].chatwork_id, "");
     }
 }

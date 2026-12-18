@@ -167,6 +167,7 @@ pub fn load_tray_icon_rgba_for_variant(variant: &str) -> (Vec<u8>, u32, u32) {
     (rgba.to_vec(), 16, 16)
 }
 
+#[cfg_attr(target_os = "macos", allow(unexpected_cfgs))]
 pub fn present_tao_window(window: &Window) {
     window.set_visible(true);
     window.set_minimized(false);

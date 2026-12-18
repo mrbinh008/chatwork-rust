@@ -108,6 +108,7 @@ fn get_icon_paths_for_variant(variant: &str) -> (PathBuf, PathBuf) {
     (assets.join(ico_name), assets.join(png_name))
 }
 
+#[cfg(windows)]
 pub fn get_icon_string_for_variant(variant: &str) -> String {
     let (ico, png) = get_icon_paths_for_variant(variant);
     if png.is_file() {
@@ -128,8 +129,8 @@ pub fn get_icon_string_for_variant(variant: &str) -> String {
     }
 }
 
+#[cfg(windows)]
 pub fn update_app_icon_registry(variant: &str) {
-    #[cfg(windows)]
     unsafe {
         use std::ffi::OsStr;
         use std::os::windows::ffi::OsStrExt;
@@ -172,18 +173,9 @@ pub fn update_app_icon_registry(variant: &str) {
             register_app_user_model_id_for_variant(variant);
         }
     }
-    #[cfg(not(windows))]
-    {
-        let _ = variant;
-    }
 }
 
-/// Register AppUserModelID so Windows Toast UI displays "THK" and the app icon.
-#[allow(dead_code)]
-pub fn register_app_user_model_id() {
-    register_app_user_model_id_for_variant("original");
-}
-
+/// Register AppUserModelID (Windows) or bundle identifier (macOS) for desktop notifications.
 pub fn register_app_user_model_id_for_variant(variant: &str) {
     #[cfg(windows)]
     unsafe {
@@ -519,13 +511,6 @@ pub fn show_notification_with_callback(
         }
         let _ = noti.show();
     }
-}
-
-/// Persist raw avatar image bytes (from `MediaCache`) into a Toast-compatible local `.png`/`.jpg`/`.gif`
-/// file under the notification avatar cache directory. Rejects HTML/JSON/corrupt payloads.
-pub fn cache_avatar_bytes(key: &str, bytes: &[u8]) -> Option<PathBuf> {
-    let dir = notification_avatar_cache_dir()?;
-    cache_avatar_bytes_in_dir(&dir, key, bytes)
 }
 
 fn notification_avatar_cache_dir() -> Option<PathBuf> {

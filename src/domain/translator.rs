@@ -9,8 +9,6 @@
 //! Includes bounded in-memory caching, Vietnamese text detection skip,
 //! detailed per-provider error reporting, and bounded-concurrency batch translation.
 
-use crate::domain::i18n::Language;
-use futures::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
@@ -20,7 +18,6 @@ use unicode_normalization::UnicodeNormalization;
 
 pub const MAX_QUERY_CHARS: usize = 4_000;
 pub const DEFAULT_CACHE_CAPACITY: usize = 2_048;
-pub const DEFAULT_BATCH_CONCURRENCY: usize = 4;
 
 /// Default provider endpoint URLs matching `src/injected.js`.
 pub const GOOGLE_GTX_ENDPOINT: &str = "https://translate.googleapis.com/translate_a/single";
@@ -133,13 +130,6 @@ impl TranslationError {
             Self::AllProvidersFailed { errors } => errors,
         }
     }
-
-    pub fn provider_error_lines(&self) -> Vec<String> {
-        self.provider_errors()
-            .iter()
-            .map(ProviderError::formatted_line)
-            .collect()
-    }
 }
 
 impl std::fmt::Display for TranslationError {
@@ -204,15 +194,6 @@ impl TranslationCache {
         let key = (target_lang.to_ascii_lowercase(), text.to_string());
         self.map.remove(&key);
         self.order.retain(|k| k != &key);
-    }
-
-    fn clear(&mut self) {
-        self.map.clear();
-        self.order.clear();
-    }
-
-    fn len(&self) -> usize {
-        self.map.len()
     }
 }
 
@@ -290,28 +271,6 @@ impl Translator {
         if let Ok(mut cache) = self.inner.cache.write() {
             cache.invalidate(target_lang, query);
         }
-    }
-
-    /// Clear all cached translations.
-    pub fn clear_cache(&self) {
-        if let Ok(mut cache) = self.inner.cache.write() {
-            cache.clear();
-        }
-    }
-
-    /// Number of entries currently stored in memory.
-    pub fn cache_len(&self) -> usize {
-        self.inner.cache.read().map(|c| c.len()).unwrap_or(0)
-    }
-
-    /// Translate `text` to `target_lang` (e.g. `"vi"`), checking the cache first and
-    /// falling back sequentially across all 4 providers.
-    pub async fn translate(
-        &self,
-        text: &str,
-        target_lang: &str,
-    ) -> Result<TranslationResult, TranslationError> {
-        self.translate_with_options(text, target_lang, false).await
     }
 
     /// Translate `text` to Vietnamese (`"vi"`).
@@ -393,28 +352,6 @@ impl Translator {
         Err(TranslationError::AllProvidersFailed {
             errors: provider_errors,
         })
-    }
-
-    /// Translate multiple `(id, text)` items to Vietnamese concurrently (up to `concurrency`,
-    /// defaulting to 4 like `src/injected.js`), skipping Vietnamese messages automatically.
-    pub async fn translate_batch_to_vi(
-        &self,
-        items: Vec<(String, String)>,
-        concurrency: usize,
-    ) -> Vec<(String, Result<TranslationResult, TranslationError>)> {
-        let limit = concurrency.max(1);
-        let this = self.clone();
-        stream::iter(items)
-            .map(move |(id, text)| {
-                let translator = this.clone();
-                async move {
-                    let res = translator.translate_to_vi(&text, true).await;
-                    (id, res)
-                }
-            })
-            .buffer_unordered(limit)
-            .collect()
-            .await
     }
 
     async fn call_provider(
@@ -781,57 +718,6 @@ fn is_uniquely_vietnamese_char(ch: char) -> bool {
     )
 }
 
-/// Human-readable display label for a detected source language code
-/// (1:1 parity with `langNames` in `src/injected.js` lines 2979 & 3289, localized to Vi/En/Ja).
-pub fn detected_language_label(code: &str, ui_lang: Language) -> String {
-    let norm = code.trim().to_ascii_lowercase();
-    let base = norm.split('-').next().unwrap_or(norm.as_str());
-    match ui_lang {
-        Language::Vi => match base {
-            "ja" => "Tiếng Nhật".into(),
-            "en" => "Tiếng Anh".into(),
-            "zh" => "Tiếng Trung".into(),
-            "ko" => "Tiếng Hàn".into(),
-            "fr" => "Tiếng Pháp".into(),
-            "de" => "Tiếng Đức".into(),
-            "ru" => "Tiếng Nga".into(),
-            "es" => "Tiếng Tây Ban Nha".into(),
-            "th" => "Tiếng Thái".into(),
-            "vi" => "Tiếng Việt".into(),
-            "" | "auto" => "Tự động".into(),
-            _ => code.to_uppercase(),
-        },
-        Language::En => match base {
-            "ja" => "Japanese".into(),
-            "en" => "English".into(),
-            "zh" => "Chinese".into(),
-            "ko" => "Korean".into(),
-            "fr" => "French".into(),
-            "de" => "German".into(),
-            "ru" => "Russian".into(),
-            "es" => "Spanish".into(),
-            "th" => "Thai".into(),
-            "vi" => "Vietnamese".into(),
-            "" | "auto" => "Auto".into(),
-            _ => code.to_uppercase(),
-        },
-        Language::Ja => match base {
-            "ja" => "日本語".into(),
-            "en" => "英語".into(),
-            "zh" => "中国語".into(),
-            "ko" => "韓国語".into(),
-            "fr" => "フランス語".into(),
-            "de" => "ドイツ語".into(),
-            "ru" => "ロシア語".into(),
-            "es" => "スペイン語".into(),
-            "th" => "タイ語".into(),
-            "vi" => "ベトナム語".into(),
-            "" | "auto" => "自動検出".into(),
-            _ => code.to_uppercase(),
-        },
-    }
-}
-
 fn truncate_chars(input: &str, max_chars: usize) -> &str {
     match input.char_indices().nth(max_chars) {
         Some((idx, _)) => &input[..idx],
@@ -1029,7 +915,10 @@ mod tests {
         ];
 
         let translator = Translator::with_client_and_providers(reqwest::Client::new(), providers, 16);
-        let err = translator.translate("Hello world", "vi").await.unwrap_err();
+        let err = translator
+            .translate_with_options("Hello world", "vi", false)
+            .await
+            .unwrap_err();
         let errors = err.provider_errors();
         assert_eq!(errors.len(), 4);
         assert_eq!(errors[0].provider_name, "Google GTX API");

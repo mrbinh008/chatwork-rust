@@ -1198,6 +1198,7 @@ pub struct NativeAppState {
     pub timeline_scrolled_up: bool,
     pub timeline_visible_window: usize,
     pub last_timeline_scroll_at: Option<Instant>,
+    pub last_timeline_scroll_y: Option<f32>,
     pub unread_divider_message_id: Option<String>,
     pub timeline_scroll_id: Id,
     /// In-place read-only message text drag-selection state.
@@ -1295,6 +1296,7 @@ impl NativeAppState {
             timeline_scrolled_up: false,
             timeline_visible_window: 35,
             last_timeline_scroll_at: None,
+            last_timeline_scroll_y: None,
             unread_divider_message_id: None,
             timeline_scroll_id: Id::new("thk_timeline_scroll"),
             text_select_message_id: None,

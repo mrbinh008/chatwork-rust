@@ -196,14 +196,6 @@ impl Controller {
         }
     }
 
-    pub fn is_busy(&self) -> bool {
-        self.busy
-    }
-
-    pub fn has_staged(&self) -> bool {
-        self.staged.is_some()
-    }
-
     /// Check GitHub Releases and emit `Event` via a custom callback.
     pub fn check_with<F>(&mut self, interactive: bool, emit: F)
     where
@@ -371,13 +363,17 @@ impl Controller {
 }
 
 fn command(program: &str) -> Command {
-    let mut command = Command::new(program);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        let mut command = Command::new(program);
         command.creation_flags(0x0800_0000);
+        command
     }
-    command
+    #[cfg(not(windows))]
+    {
+        Command::new(program)
+    }
 }
 
 fn curl() -> Command {
@@ -669,8 +665,8 @@ mod tests {
 
         let mut controller = Controller::default();
         assert_eq!(controller.status.phase, "idle");
-        assert!(!controller.is_busy());
-        assert!(!controller.has_staged());
+        assert!(!controller.busy);
+        assert!(controller.staged.is_none());
 
         let checked_evt = Event::Checked(Ok(Some(offer)));
         let cloned_evt = checked_evt.clone();
@@ -689,6 +685,6 @@ mod tests {
         controller.handle(Event::Downloaded(Ok(staged)));
         assert_eq!(controller.status.phase, "ready");
         assert_eq!(controller.status.progress, 100);
-        assert!(controller.has_staged());
+        assert!(controller.staged.is_some());
     }
 }

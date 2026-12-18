@@ -312,6 +312,7 @@ fn badge_png_for_count(count: u32) -> &'static [u8] {
 
 /// Flash the taskbar icon on Windows (`FLASHW_TRAY | FLASHW_TIMERNOFG`) or bounce the
 /// Dock icon once on macOS (`NSInformationalRequest = 10`) until the app is focused.
+#[cfg_attr(target_os = "macos", allow(unexpected_cfgs))]
 pub fn flash_window_hwnd(hwnd: isize) {
     #[cfg(windows)]
     unsafe {
@@ -349,7 +350,6 @@ pub fn flash_window_hwnd(hwnd: isize) {
 }
 
 /// Explicitly stop any active taskbar flash highlight on Windows.
-#[allow(dead_code)]
 pub fn stop_flash_window_hwnd(hwnd: isize) {
     #[cfg(windows)]
     unsafe {
@@ -395,6 +395,7 @@ pub fn trim_process_working_set() {
 }
 
 /// Bring the main window to the foreground from Tray, Notification click, or Second Instance activation.
+#[cfg_attr(target_os = "macos", allow(unexpected_cfgs))]
 pub fn present_window_hwnd(hwnd: isize) {
     #[cfg(windows)]
     unsafe {
@@ -433,9 +434,9 @@ pub fn present_window_hwnd(hwnd: isize) {
 }
 
 /// Dynamically update the macOS Dock icon (`NSApplication.applicationIconImage`) to match one of the 3 THK variants.
-/// No-op on non-macOS platforms.
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)]
 pub fn set_macos_dock_icon_for_variant(variant: &str) {
-    #[cfg(target_os = "macos")]
     unsafe {
         use objc::runtime::{Class, Object};
         use objc::{msg_send, sel, sel_impl};
@@ -476,13 +477,10 @@ pub fn set_macos_dock_icon_for_variant(variant: &str) {
 
         let _: () = msg_send![pool, drain];
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = variant;
-    }
 }
 
 #[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)]
 fn set_macos_dock_badge(count: u32) {
     use objc::runtime::{Class, Object};
     use objc::{msg_send, sel, sel_impl};

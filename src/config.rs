@@ -408,10 +408,12 @@ impl AiProviderKind {
         Self::CustomCli,
     ];
 
+    #[cfg(test)]
     pub const MCP_PROVIDERS: &'static [Self] = &[Self::McpHttp];
 
     pub const WEB_PROVIDERS: &'static [Self] = &[Self::GeminiWeb, Self::McpHttp];
 
+    #[cfg(test)]
     pub const ALL: &'static [Self] = &[
         Self::OpenAi,
         Self::Gemini,
@@ -534,6 +536,7 @@ impl AiProviderKind {
         }
     }
 
+    #[cfg(test)]
     pub fn preset_models(self) -> &'static [&'static str] {
         match self {
             Self::OpenAi => &["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "o4-mini"],

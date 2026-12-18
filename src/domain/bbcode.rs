@@ -144,34 +144,63 @@ pub const CHATWORK_EMOTICONS: &[EmoticonDef] = &[
     EmoticonDef { code: "(ok)", emoji: "👌", label: "OK" },
 ];
 
-/// Standard Chatwork reaction types (key -> display emoji & label).
-pub const CHATWORK_REACTIONS: &[(&str, &str, &str)] = &[
-    ("roger", "🫡", "Roger"),
-    ("yes", "👍", "Good"),
-    ("bow", "🙇", "Thank you"),
-    ("cracker", "🎉", "Congrats"),
-    ("heart", "❤️", "Heart"),
-    ("clap", "👏", "Clap"),
-    ("smile", "😊", "Smile"),
-    ("sweat", "😅", "Sweat"),
-    ("cry", "😢", "Cry"),
-    ("think", "🤔", "Think"),
-    ("lightbulb", "💡", "Idea"),
-    ("flex", "💪", "Fight"),
-];
-
+/// Map any official Chatwork Web reaction key (49 live `all_reaction_types` keys + legacy aliases)
+/// case-insensitively to its display emoji.
 pub fn reaction_emoji(key: &str) -> &str {
-    for &(k, emoji, _) in CHATWORK_REACTIONS {
-        if k.eq_ignore_ascii_case(key) {
-            return emoji;
-        }
-    }
-    match key.to_ascii_lowercase().as_str() {
-        "y" | "like" | "thumbsup" | "good" => "👍",
-        "h" | "love" => "❤️",
+    match key.trim().to_ascii_lowercase().as_str() {
+        // 6 preset quick reactions
+        "roger" => "🫡",
+        "bow" => "🙇",
+        "cracker" => "🎉",
+        "dance" => "💃",
+        "clap" => "👏",
+        "yes" | "y" | "like" | "thumbsup" | "good" => "👍",
+        // Extended 20 ALL_REACTIONS keys
+        "heart" | "h" => "❤️",
+        "smile" => "😊",
+        "moresmile" => "😄",
+        "muscle" | "flex" => "💪",
+        "lightbulb" => "💡",
+        "think" => "🤔",
         "please" | "pray" => "🙏",
+        "sweat" => "😅",
+        "tears" | "cry" => "😢",
+        "gogo" | "fire" => "🔥",
+        "coffee" => "☕",
+        "beer" => "🍺",
+        "handshake" => "🤝",
         "star" => "⭐",
-        "fire" | "gogo" => "🔥",
+        "cake" => "🎂",
+        "love" => "😍",
+        "surprise" => "😮",
+        "nod" => "😌",
+        "blush" => "☺️",
+        "quick" => "⚡",
+        // Additional 23 live Chatwork Web reaction keys
+        "sad" => "😞",
+        "lucky" => "🍀",
+        "wink" => "😉",
+        "mumu" => "😐",
+        "kiss" => "😘",
+        "tongueout" => "😛",
+        "wonder" => "🧐",
+        "snooze" => "😴",
+        "grin" => "😁",
+        "talk" => "💬",
+        "yawn" => "🥱",
+        "puke" => "🤢",
+        "ikemen" => "😎",
+        "otaku" => "🤓",
+        "ninmari" => "😏",
+        "shake" => "🙅",
+        "wrysmile" => "😬",
+        "whew" => "😮‍💨",
+        "komanechi" => "🙌",
+        "anger" => "💢",
+        "devil" => "👿",
+        "flower" => "🌸",
+        "eat" => "🍽️",
+        // Legacy / fallback aliases
         "ok" => "👌",
         "check" | "done" => "✅",
         "eyes" => "👀",
@@ -465,46 +494,6 @@ pub fn extract_media_file_ids(nodes: &[BbNode]) -> Vec<(u64, Option<String>)> {
 pub fn extract_media_file_ids_from_raw(raw: &str) -> Vec<(u64, Option<String>)> {
     let nodes = parse_bbcode(raw);
     extract_media_file_ids(&nodes)
-}
-
-/// Returns whether a raw message mentions `my_id` via `[To:my_id]`, `[toall]`, or `[rp ... aid=my_id ...]`.
-pub fn message_mentions_user(raw: &str, my_id: u64) -> bool {
-    if my_id == 0 {
-        return false;
-    }
-    let nodes = parse_bbcode(raw);
-    nodes_mention_user(&nodes, my_id)
-}
-
-fn nodes_mention_user(nodes: &[BbNode], my_id: u64) -> bool {
-    for node in nodes {
-        match node {
-            BbNode::ToAll => return true,
-            BbNode::To { account_id } if *account_id == my_id => return true,
-            BbNode::Reply { account_id, .. } if *account_id == my_id => return true,
-            BbNode::Info { title, body } => {
-                if title.as_ref().is_some_and(|t| nodes_mention_user(t, my_id))
-                    || nodes_mention_user(body, my_id)
-                {
-                    return true;
-                }
-            }
-            BbNode::Quote { body, .. } => {
-                if nodes_mention_user(body, my_id) {
-                    return true;
-                }
-            }
-            BbNode::Task {
-                assignee_ids, body, ..
-            } => {
-                if assignee_ids.contains(&my_id) || nodes_mention_user(body, my_id) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
 }
 
 /// Extract clean readable plain text (used for notification previews, search snippets, translation).
@@ -1321,7 +1310,6 @@ mod tests {
             n,
             BbNode::Download { file_id: 77, filename } if filename == "spec & notes 'v2'.pdf"
         )));
-        assert!(message_mentions_user(raw, 42));
     }
 
     #[test]
@@ -1425,15 +1413,39 @@ mod tests {
     }
 
     #[test]
-    fn detects_mentions_and_extracts_code_only() {
-        assert!(message_mentions_user("[toall]\nHi team", 99));
-        assert!(message_mentions_user("[To:99]Nguyen\nCheck this", 99));
-        assert!(message_mentions_user("[rp aid=99 to=1-2]Nguyen", 99));
-        assert!(message_mentions_user("[rp to=1-2 aid=99]Nguyen", 99));
-        assert!(!message_mentions_user("[To:100]Other", 99));
-
+    fn extracts_code_only_and_maps_all_49_live_reaction_keys() {
         let extracted = extract_code_tag_content("Intro\n[code]\nfn main() {}\n[/code]\nOutro");
         assert_eq!(extracted.as_deref(), Some("fn main() {}"));
+
+        // Verify all 49 official live Chatwork Web reaction keys resolve accurately & case-insensitively.
+        assert_eq!(reaction_emoji("yes"), "👍");
+        assert_eq!(reaction_emoji("YES"), "👍");
+        assert_eq!(reaction_emoji("moreSmile"), "😄");
+        assert_eq!(reaction_emoji("moresmile"), "😄");
+        assert_eq!(reaction_emoji("wrySmile"), "😬");
+        assert_eq!(reaction_emoji("WRYSMILE"), "😬");
+
+        let non_yes_48 = [
+            "roger", "bow", "cracker", "dance", "clap", "heart", "smile", "moreSmile", "muscle",
+            "lightbulb", "think", "please", "sweat", "tears", "gogo", "coffee", "beer",
+            "handshake", "star", "cake", "love", "surprise", "nod", "blush", "quick", "sad",
+            "lucky", "wink", "mumu", "kiss", "tongueout", "wonder", "snooze", "grin", "talk",
+            "yawn", "puke", "ikemen", "otaku", "ninmari", "shake", "wrySmile", "whew",
+            "komanechi", "anger", "devil", "flower", "eat",
+        ];
+        assert_eq!(non_yes_48.len(), 48);
+        for key in non_yes_48 {
+            let mapped = reaction_emoji(key);
+            assert_ne!(
+                mapped, "👍",
+                "live Chatwork reaction key '{key}' should have a dedicated emoji instead of fallback 👍"
+            );
+            assert_eq!(
+                mapped,
+                reaction_emoji(&key.to_ascii_uppercase()),
+                "reaction_emoji must be case-insensitive for '{key}'"
+            );
+        }
     }
 
     #[test]
@@ -1462,8 +1474,6 @@ mod tests {
             }
             other => panic!("Expected Task node, got {other:?}"),
         }
-        assert!(message_mentions_user(raw, 202));
-        assert!(!message_mentions_user(raw, 999));
         assert_eq!(
             extract_media_file_ids(&nodes),
             vec![(88, Some("plan.pdf".to_string()))]

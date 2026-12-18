@@ -818,7 +818,7 @@ fn open_mini_app_popup(
 
     let nav_proxy = proxy.clone();
     let new_win_proxy = proxy.clone();
-    let mut builder = WebViewBuilder::new()
+    let builder = WebViewBuilder::new()
         .with_url(target_url)
         .with_background_color((248, 250, 252, 255))
         .with_devtools(true)
@@ -830,14 +830,12 @@ fn open_mini_app_popup(
         });
 
     #[cfg(windows)]
-    {
+    let builder = {
         use wry::{WebViewBuilderExtWindows, WebViewExtWindows};
-        builder = builder.with_environment(main_webview.environment());
-    }
+        builder.with_environment(main_webview.environment())
+    };
     #[cfg(not(windows))]
-    {
-        let _ = main_webview;
-    }
+    let _ = main_webview;
 
     match builder.build(&popup_window) {
         Ok(popup_webview) => {
@@ -1049,6 +1047,7 @@ fn save_config_now(state: &Arc<Mutex<app::AppState>>) {
     info!("Config saved");
 }
 
+#[cfg_attr(target_os = "macos", allow(unexpected_cfgs))]
 fn show_about_dialog() {
     #[cfg(windows)]
     {

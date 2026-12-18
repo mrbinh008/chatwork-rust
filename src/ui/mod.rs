@@ -98,7 +98,6 @@ use crate::ui::state::{
     SettingsModalState, SettingsTab, SidebarTab, SyncStatus, TaskEditorModalState,
     TaskGroupMember, TaskItem, TaskLimitType, TaskStatus, TasksGlobalModalState, ToastKind,
     ToolbarScope, TranslatePopoverState, UiMessage, UpdateModalState, UserProfile, XlsxSheetData,
-    ALL_REACTIONS,
 };
 
 // One-time bootstrap handoff slots for `iced::application` boot closure and `Subscription::run`.
@@ -1498,6 +1497,8 @@ impl NativeApp {
                     self.state.files_by_room.remove(&room_id);
                     if self.state.active_room_id == Some(room_id) {
                         self.state.active_room_id = self.state.rooms.first().map(|r| r.room_id);
+                        self.state.last_timeline_scroll_at = None;
+                        self.state.last_timeline_scroll_y = None;
                     }
                     self.state.active_modal = ActiveModal::None;
                     self.state.recompute_badge_counts();
@@ -2884,17 +2885,7 @@ impl NativeApp {
                 reactions,
             } => {
                 let my_id = self.state.my_account_id();
-                let ui_r: Vec<ReactionItem> = reactions
-                    .into_iter()
-                    .filter(|r| r.count > 0)
-                    .map(|r| {
-                        let mut item = api_reaction_to_ui(r);
-                        if !item.reacted_by_me && my_id > 0 && item.account_ids.contains(&my_id) {
-                            item.reacted_by_me = true;
-                        }
-                        item
-                    })
-                    .collect();
+                let ui_r = api_reactions_to_ui(reactions, my_id);
                 if let Some(list) = self.state.messages_by_room.get_mut(&room_id) {
                     if let Some(existing) = list.iter_mut().find(|m| m.message_id == message_id) {
                         existing.reactions = ui_r;
@@ -2988,6 +2979,8 @@ impl NativeApp {
                 self.state.rooms.retain(|r| r.room_id != room_id);
                 if self.state.active_room_id == Some(room_id) {
                     self.state.active_room_id = self.state.rooms.first().map(|r| r.room_id);
+                    self.state.last_timeline_scroll_at = None;
+                    self.state.last_timeline_scroll_y = None;
                 }
                 self.state.recompute_badge_counts();
                 self.sync_os_badges();
@@ -3227,6 +3220,7 @@ impl NativeApp {
                 self.clear_message_text_select();
                 self.state.unread_divider_message_id = None;
                 self.state.last_timeline_scroll_at = None;
+                self.state.last_timeline_scroll_y = None;
                 self.state.active_room_id = None;
                 self.state.total_unread_count = 0;
                 self.state.total_mention_count = 0;
@@ -3891,12 +3885,10 @@ impl NativeApp {
                 // `timeline.rs` uses `theme::thin_scrollbar_bottom()` (`Anchor::End`):
                 // `abs_y == 0.0` / `rel_y == 0.0` is BOTTOM (latest messages);
                 // `rel_y -> 1.0` is TOP (oldest messages).
-                self.state.last_timeline_scroll_at = Some(Instant::now());
-                if self.state.hovered_message_id.is_some() {
-                    self.state.hovered_message_id = None;
-                }
+                let scroll_y = vp.absolute_offset().y;
+                apply_timeline_scroll_hover_guard(&mut self.state, scroll_y, Instant::now());
                 let eval = evaluate_bottom_anchored_scroll(
-                    vp.absolute_offset().y,
+                    scroll_y,
                     vp.relative_offset().y,
                     vp.bounds().height,
                     vp.content_bounds().height,
@@ -3965,14 +3957,23 @@ impl NativeApp {
                 reaction_type,
             } => {
                 self.state.reaction_picker_message_id = None;
-                let Some(client) = self.client.clone() else {
+                if !can_toggle_reaction_for_message_id(&message_id) {
                     return Task::none();
+                }
+                let Some(client) = self.client.clone() else {
+                    return self.toast(
+                        "Chưa kết nối Chatwork nên không thể cập nhật reaction.",
+                        ToastKind::Error,
+                    );
                 };
                 let my_id = self.state.my_account_id();
                 let mut add = true;
                 let mut prev_reactions = Vec::new();
                 if let Some(msgs) = self.state.messages_by_room.get_mut(&room_id) {
                     if let Some(m) = msgs.iter_mut().find(|m| m.message_id == message_id) {
+                        if m.is_deleted {
+                            return Task::none();
+                        }
                         let (next_add, prev) =
                             apply_optimistic_reaction_toggle(&mut m.reactions, &reaction_type, my_id);
                         add = next_add;
@@ -4450,7 +4451,7 @@ impl NativeApp {
 
                         let mut sent_ts = Local::now().timestamp();
                         let mut sent_preview = String::new();
-                        if let Some(msg) = maybe_msg {
+                        if let Some(mut msg) = maybe_msg {
                             if msg.send_time > 0 {
                                 sent_ts = msg.send_time;
                             }
@@ -4461,12 +4462,15 @@ impl NativeApp {
                             if let Some(ex) =
                                 list.iter_mut().find(|m| m.message_id == msg.message_id)
                             {
+                                if msg.reactions.is_empty() && !ex.reactions.is_empty() {
+                                    msg.reactions = std::mem::take(&mut ex.reactions);
+                                }
                                 *ex = msg;
                             } else {
                                 list.push(msg);
                             }
                             self.persist_room_messages_async(room_id);
-                self.sync_mcp_snapshot();
+                            self.sync_mcp_snapshot();
                         }
                         if let Some(room) =
                             self.state.rooms.iter_mut().find(|r| r.room_id == room_id)
@@ -8598,6 +8602,7 @@ impl NativeApp {
         self.state.timeline_scrolled_up = false;
         self.state.timeline_visible_window = 35;
         self.state.last_timeline_scroll_at = None;
+        self.state.last_timeline_scroll_y = None;
         self.last_load_older_at = None;
         self.state.hovered_message_id = None;
         self.seed_room_members_for_room(room_id);
@@ -9371,7 +9376,7 @@ impl NativeApp {
                             is_bookmarked: m.is_bookmarked,
                             is_edited,
                             mentions_me: false,
-                            reactions: m.reactions.into_iter().map(api_reaction_to_ui).collect(),
+                            reactions: api_reactions_to_ui(m.reactions, my_id),
                             file_attachments: Vec::new(),
                             parsed_nodes: Vec::new(),
                             is_pure_system: false,
@@ -9418,7 +9423,7 @@ impl NativeApp {
                                 is_bookmarked: m.is_bookmarked,
                                 is_edited: true,
                                 mentions_me: false,
-                                reactions: m.reactions.into_iter().map(api_reaction_to_ui).collect(),
+                                reactions: api_reactions_to_ui(m.reactions, my_id),
                                 file_attachments: Vec::new(),
                                 parsed_nodes: Vec::new(),
                                 is_pure_system: false,
@@ -9469,7 +9474,7 @@ impl NativeApp {
                         is_bookmarked: m.is_bookmarked,
                         is_edited,
                         mentions_me: false,
-                        reactions: m.reactions.into_iter().map(api_reaction_to_ui).collect(),
+                        reactions: api_reactions_to_ui(m.reactions, my_id),
                         file_attachments: Vec::new(),
                         parsed_nodes: Vec::new(),
                         is_pure_system: false,
@@ -11742,75 +11747,7 @@ impl NativeApp {
     }
 
     fn api_message_to_ui(&self, m: Message) -> ChatMessage {
-        let my_id = self.state.my_account_id();
-        let sender_name = self
-            .state
-            .known_accounts
-            .get(&m.account_id)
-            .map(|c| c.name.clone())
-            .filter(|s| !s.trim().is_empty() && !s.starts_with("User #"))
-            .or_else(|| {
-                self.api_contacts
-                    .get(&m.account_id)
-                    .map(|c| c.name.clone())
-                    .filter(|s| !s.trim().is_empty() && !s.starts_with("User #"))
-            })
-            .unwrap_or_else(|| self.state.resolve_account_name(m.account_id));
-        let raw_avatar = self
-            .state
-            .known_accounts
-            .get(&m.account_id)
-            .map(|c| c.avatar_url.clone())
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| {
-                self.api_contacts
-                    .get(&m.account_id)
-                    .map(|c| c.avatar_image_url.clone())
-                    .filter(|s| !s.trim().is_empty())
-            })
-            .or_else(|| {
-                self.state
-                    .my_profile
-                    .as_ref()
-                    .filter(|p| p.account_id == m.account_id)
-                    .map(|p| p.avatar_url.clone())
-                    .filter(|s| !s.trim().is_empty())
-            })
-            .or_else(|| {
-                self.state
-                    .room_members
-                    .get(&m.room_id)
-                    .and_then(|list| list.iter().find(|mem| mem.account_id == m.account_id))
-                    .map(|mem| mem.avatar_url.clone())
-                    .filter(|s| !s.trim().is_empty())
-            })
-            .unwrap_or_default();
-        let sender_avatar_url = resolve_chatwork_asset_url(&self.state.host_url, &raw_avatar);
-        let lower = m.body.to_ascii_lowercase();
-        let mentions_me = lower.contains("[toall]")
-            || (my_id > 0 && lower.contains(&format!("[to:{my_id}]")))
-            || (my_id > 0 && lower.contains(&format!("aid={my_id}")));
-        let is_edited = m.is_edited();
-        let mut ui_msg = ChatMessage {
-            message_id: m.message_id,
-            room_id: m.room_id,
-            account_id: m.account_id,
-            sender_name,
-            sender_avatar_url,
-            body: m.body,
-            send_time: m.send_time,
-            update_time: m.update_time,
-            is_deleted: m.is_deleted,
-            is_bookmarked: m.is_bookmarked,
-            is_edited,
-            mentions_me,
-            reactions: m.reactions.into_iter().map(api_reaction_to_ui).collect(),
-            file_attachments: Vec::new(),
-            parsed_nodes: Vec::new(),
-            is_pure_system: false,
-        };
-        ui_msg.refresh_parsed_bbcode();
-        ui_msg
+        api_message_to_ui_from_state(&self.state, &self.api_contacts, m)
     }
 
     fn api_task_to_ui(&self, t: ApiTask) -> TaskItem {
@@ -12274,6 +12211,108 @@ fn is_persistable_message_id(id: &str) -> bool {
     !trimmed.is_empty() && !is_pending_message_id(trimmed)
 }
 
+fn can_toggle_reaction_for_message_id(id: &str) -> bool {
+    is_persistable_message_id(id)
+}
+
+/// Update timeline scroll hover-suppression state.
+/// Clears `hovered_message_id` and records `last_timeline_scroll_at` ONLY when the vertical
+/// scroll offset actually moved (`|scroll_y - prev_y| > 1.0`), preserving hover across stationary
+/// `on_scroll` events triggered by `content_bounds` changes (reaction picker / reaction pill bar).
+fn apply_timeline_scroll_hover_guard(
+    state: &mut NativeAppState,
+    scroll_y: f32,
+    now: Instant,
+) -> bool {
+    let moved = state
+        .last_timeline_scroll_y
+        .is_some_and(|prev_y| (scroll_y - prev_y).abs() > 1.0);
+    if scroll_y.is_finite() {
+        state.last_timeline_scroll_y = Some(scroll_y);
+    }
+    if moved {
+        state.last_timeline_scroll_at = Some(now);
+        if state.hovered_message_id.is_some() {
+            state.hovered_message_id = None;
+        }
+    }
+    moved
+}
+
+fn api_message_to_ui_from_state(
+    state: &NativeAppState,
+    api_contacts: &HashMap<u64, Contact>,
+    m: Message,
+) -> ChatMessage {
+    let my_id = state.my_account_id();
+    let sender_name = state
+        .known_accounts
+        .get(&m.account_id)
+        .map(|c| c.name.clone())
+        .filter(|s| !s.trim().is_empty() && !s.starts_with("User #"))
+        .or_else(|| {
+            api_contacts
+                .get(&m.account_id)
+                .map(|c| c.name.clone())
+                .filter(|s| !s.trim().is_empty() && !s.starts_with("User #"))
+        })
+        .unwrap_or_else(|| state.resolve_account_name(m.account_id));
+    let raw_avatar = state
+        .known_accounts
+        .get(&m.account_id)
+        .map(|c| c.avatar_url.clone())
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            api_contacts
+                .get(&m.account_id)
+                .map(|c| c.avatar_image_url.clone())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            state
+                .my_profile
+                .as_ref()
+                .filter(|p| p.account_id == m.account_id)
+                .map(|p| p.avatar_url.clone())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .or_else(|| {
+            state
+                .room_members
+                .get(&m.room_id)
+                .and_then(|list| list.iter().find(|mem| mem.account_id == m.account_id))
+                .map(|mem| mem.avatar_url.clone())
+                .filter(|s| !s.trim().is_empty())
+        })
+        .unwrap_or_default();
+    let sender_avatar_url = resolve_chatwork_asset_url(&state.host_url, &raw_avatar);
+    let lower = m.body.to_ascii_lowercase();
+    let mentions_me = lower.contains("[toall]")
+        || (my_id > 0 && lower.contains(&format!("[to:{my_id}]")))
+        || (my_id > 0 && lower.contains(&format!("aid={my_id}")));
+    let is_edited = m.is_edited();
+    let mut ui_msg = ChatMessage {
+        message_id: m.message_id,
+        room_id: m.room_id,
+        account_id: m.account_id,
+        sender_name,
+        sender_avatar_url,
+        body: m.body,
+        send_time: m.send_time,
+        update_time: m.update_time,
+        is_deleted: m.is_deleted,
+        is_bookmarked: m.is_bookmarked,
+        is_edited,
+        mentions_me,
+        reactions: api_reactions_to_ui(m.reactions, my_id),
+        file_attachments: Vec::new(),
+        parsed_nodes: Vec::new(),
+        is_pure_system: false,
+    };
+    ui_msg.refresh_parsed_bbcode();
+    ui_msg
+}
+
 fn sort_room_messages(list: &mut [ChatMessage]) {
     list.sort_by_key(|m| {
         (
@@ -12301,7 +12340,7 @@ fn reconcile_optimistic_send_ok(
     confirmed: Option<ChatMessage>,
 ) {
     let list = messages_by_room.entry(room_id).or_default();
-    let Some(real_msg) = confirmed else {
+    let Some(mut real_msg) = confirmed else {
         return;
     };
     if real_msg.message_id.trim().is_empty() {
@@ -12312,6 +12351,9 @@ fn reconcile_optimistic_send_ok(
         if already_present {
             list.retain(|m| m.message_id != pid);
             if let Some(ex) = list.iter_mut().find(|m| m.message_id == real_msg.message_id) {
+                if real_msg.reactions.is_empty() && !ex.reactions.is_empty() {
+                    real_msg.reactions = std::mem::take(&mut ex.reactions);
+                }
                 *ex = real_msg;
             }
         } else if let Some(slot) = list.iter_mut().find(|m| m.message_id == pid) {
@@ -12320,6 +12362,9 @@ fn reconcile_optimistic_send_ok(
             list.push(real_msg);
         }
     } else if let Some(ex) = list.iter_mut().find(|m| m.message_id == real_msg.message_id) {
+        if real_msg.reactions.is_empty() && !ex.reactions.is_empty() {
+            real_msg.reactions = std::mem::take(&mut ex.reactions);
+        }
         *ex = real_msg;
     } else {
         list.push(real_msg);
@@ -13319,14 +13364,23 @@ fn resolve_contact_request_account_id(requests: &[ContactRequestItem], req_id: u
         .unwrap_or(req_id)
 }
 
-fn api_reaction_to_ui(r: Reaction) -> ReactionItem {
+fn api_reaction_to_ui(r: Reaction, my_id: u64) -> ReactionItem {
+    let reacted_by_me = r.reacted_by_me || (my_id > 0 && r.account_ids.contains(&my_id));
     ReactionItem {
         emoji: reaction_emoji(&r.reaction_type),
         reaction_type: r.reaction_type,
         count: r.count,
-        reacted_by_me: r.reacted_by_me,
+        reacted_by_me,
         account_ids: r.account_ids,
     }
+}
+
+fn api_reactions_to_ui(reactions: Vec<Reaction>, my_id: u64) -> Vec<ReactionItem> {
+    reactions
+        .into_iter()
+        .filter(|r| r.count > 0)
+        .map(|r| api_reaction_to_ui(r, my_id))
+        .collect()
 }
 
 fn apply_optimistic_reaction_toggle(
@@ -13335,14 +13389,15 @@ fn apply_optimistic_reaction_toggle(
     my_id: u64,
 ) -> (bool, Vec<ReactionItem>) {
     let prev = reactions.clone();
+    let target = reaction_type.trim();
     let already_selected_this = reactions
         .iter()
-        .any(|r| r.reaction_type == reaction_type && r.reacted_by_me);
+        .any(|r| r.reaction_type.eq_ignore_ascii_case(target) && r.reacted_by_me);
 
     if already_selected_this {
         // Clicking the currently active emoji removes our reaction (`unset_reaction.php`).
         for r in reactions.iter_mut() {
-            if r.reaction_type == reaction_type && r.reacted_by_me {
+            if r.reaction_type.eq_ignore_ascii_case(target) && r.reacted_by_me {
                 r.reacted_by_me = false;
                 r.count = r.count.saturating_sub(1);
                 r.account_ids.retain(|id| *id != my_id);
@@ -13355,7 +13410,7 @@ fn apply_optimistic_reaction_toggle(
     // Chatwork Web allows 1 reaction per user per message: picking a new emoji via
     // `set_reaction.php` replaces any other emoji we previously reacted with on this message.
     for r in reactions.iter_mut() {
-        if r.reaction_type != reaction_type && r.reacted_by_me {
+        if !r.reaction_type.eq_ignore_ascii_case(target) && r.reacted_by_me {
             r.reacted_by_me = false;
             r.count = r.count.saturating_sub(1);
             r.account_ids.retain(|id| *id != my_id);
@@ -13364,7 +13419,7 @@ fn apply_optimistic_reaction_toggle(
 
     if let Some(r) = reactions
         .iter_mut()
-        .find(|r| r.reaction_type == reaction_type)
+        .find(|r| r.reaction_type.eq_ignore_ascii_case(target))
     {
         r.reacted_by_me = true;
         r.count = r.count.saturating_add(1);
@@ -13373,8 +13428,8 @@ fn apply_optimistic_reaction_toggle(
         }
     } else {
         reactions.push(ReactionItem {
-            emoji: reaction_emoji(reaction_type),
-            reaction_type: reaction_type.to_string(),
+            emoji: reaction_emoji(target),
+            reaction_type: target.to_string(),
             count: 1,
             reacted_by_me: true,
             account_ids: if my_id > 0 { vec![my_id] } else { Vec::new() },
@@ -13393,18 +13448,7 @@ fn reconcile_reaction_toggle_result(
 ) {
     match server_reactions {
         Some(reactions) if !reactions.is_empty() => {
-            let ui_reactions: Vec<ReactionItem> = reactions
-                .into_iter()
-                .filter(|r| r.count > 0)
-                .map(|r| {
-                    let mut item = api_reaction_to_ui(r);
-                    if !item.reacted_by_me && my_id > 0 && item.account_ids.contains(&my_id) {
-                        item.reacted_by_me = true;
-                    }
-                    item
-                })
-                .collect();
-            *reactions_slot = ui_reactions;
+            *reactions_slot = api_reactions_to_ui(reactions, my_id);
         }
         Some(_empty) => {
             // Keep optimistic removal when `add == false` (and optimistic addition on minimal
@@ -13419,13 +13463,7 @@ fn reconcile_reaction_toggle_result(
 }
 
 fn reaction_emoji(kind: &str) -> String {
-    let trimmed = kind.trim();
-    for &(k, emoji, _) in ALL_REACTIONS {
-        if k.eq_ignore_ascii_case(trimmed) {
-            return emoji.to_string();
-        }
-    }
-    "👍".to_string()
+    bbcode::reaction_emoji(kind.trim()).to_string()
 }
 
 fn apply_format_to_editor(content: &mut text_editor::Content, tool: ToolbarButtonKind) {
@@ -14863,7 +14901,7 @@ mod tests {
             quick_keys,
             vec!["roger", "bow", "cracker", "dance", "clap", "yes"]
         );
-        let all_keys: Vec<&str> = ALL_REACTIONS.iter().map(|&(k, _, _)| k).collect();
+        let all_keys: Vec<&str> = state::ALL_REACTIONS.iter().map(|&(k, _, _)| k).collect();
         assert!(!all_keys.contains(&"flex"), "flex is rejected by Chatwork Web");
         assert!(!all_keys.contains(&"cry"), "cry is rejected by Chatwork Web");
         for required in ["muscle", "tears", "dance", "clap", "moreSmile", "quick"] {
@@ -16013,5 +16051,134 @@ mod tests {
             false,
             None
         ));
+    }
+
+    #[test]
+    fn reaction_scroll_hover_guard_backfill_case_insensitive_and_edit_preserve_work() {
+        // 1. BUG U1: Stationary TimelineScrolled (e.g. reaction picker / pill bar height change)
+        //    preserves `hovered_message_id` and does not arm scroll-hover suppression; real scroll clears it.
+        let mut st = NativeAppState::new(AppConfig::default());
+        st.hovered_message_id = Some("9001".to_string());
+        let t0 = Instant::now();
+
+        // First layout event after room open records baseline without clearing hover
+        assert!(!apply_timeline_scroll_hover_guard(&mut st, 0.0, t0));
+        assert_eq!(st.last_timeline_scroll_y, Some(0.0));
+        assert!(st.last_timeline_scroll_at.is_none());
+        assert_eq!(st.hovered_message_id.as_deref(), Some("9001"));
+
+        // Stationary content_bounds reflow (0.0 -> 0.5 within 1.0px tolerance) keeps hover intact
+        assert!(!apply_timeline_scroll_hover_guard(&mut st, 0.5, t0));
+        assert!(st.last_timeline_scroll_at.is_none());
+        assert_eq!(st.hovered_message_id.as_deref(), Some("9001"));
+
+        // Genuine scroll (> 1.0px delta) clears hover and records scroll timestamp
+        assert!(apply_timeline_scroll_hover_guard(&mut st, 48.0, t0));
+        assert_eq!(st.last_timeline_scroll_y, Some(48.0));
+        assert_eq!(st.last_timeline_scroll_at, Some(t0));
+        assert_eq!(st.hovered_message_id, None);
+
+        // Room-switch reset restores baseline behavior
+        st.last_timeline_scroll_y = None;
+        st.last_timeline_scroll_at = None;
+        st.hovered_message_id = Some("9002".to_string());
+        assert!(!apply_timeline_scroll_hover_guard(&mut st, 120.0, t0));
+        assert_eq!(st.hovered_message_id.as_deref(), Some("9002"));
+
+        // 2. BUG S2: `api_message_to_ui_from_state` backfills `reacted_by_me` and filters `count == 0`
+        st.my_profile = Some(UserProfile {
+            account_id: 100001,
+            name: "Tester".to_string(),
+            ..Default::default()
+        });
+        let raw_msg = Message {
+            message_id: "55501".to_string(),
+            room_id: 700,
+            account_id: 200002,
+            body: "Ship it".to_string(),
+            send_time: 1_700_000_000,
+            update_time: 0,
+            reactions: vec![
+                Reaction {
+                    reaction_type: "roger".to_string(),
+                    count: 2,
+                    account_ids: vec![200002, 100001],
+                    reacted_by_me: false,
+                },
+                Reaction {
+                    reaction_type: "bow".to_string(),
+                    count: 1,
+                    account_ids: vec![200002],
+                    reacted_by_me: false,
+                },
+                Reaction {
+                    reaction_type: "clap".to_string(),
+                    count: 0,
+                    account_ids: vec![],
+                    reacted_by_me: false,
+                },
+            ],
+            is_deleted: false,
+            is_bookmarked: false,
+        };
+        let ui_msg = api_message_to_ui_from_state(&st, &HashMap::new(), raw_msg);
+        assert_eq!(ui_msg.reactions.len(), 2, "count == 0 reactions must be filtered out");
+        let roger = ui_msg
+            .reactions
+            .iter()
+            .find(|r| r.reaction_type == "roger")
+            .unwrap();
+        assert!(
+            roger.reacted_by_me,
+            "my_id present in account_ids must backfill reacted_by_me = true"
+        );
+        let bow = ui_msg
+            .reactions
+            .iter()
+            .find(|r| r.reaction_type == "bow")
+            .unwrap();
+        assert!(!bow.reacted_by_me);
+
+        // 3. BUG S3: Case-insensitive optimistic toggle & pending-ID guard
+        let mut reactions = vec![ReactionItem {
+            reaction_type: "moresmile".to_string(),
+            emoji: reaction_emoji("moreSmile"),
+            count: 2,
+            reacted_by_me: true,
+            account_ids: vec![200002, 100001],
+        }];
+        let (add, _prev) = apply_optimistic_reaction_toggle(&mut reactions, "moreSmile", 100001);
+        assert!(
+            !add,
+            "clicking 'moreSmile' when 'moresmile' is already active must unset instead of duplicating"
+        );
+        assert_eq!(reactions.len(), 1);
+        assert_eq!(reactions[0].count, 1);
+        assert!(!reactions[0].reacted_by_me);
+
+        let (add2, _prev2) = apply_optimistic_reaction_toggle(&mut reactions, "ROGER", 100001);
+        assert!(add2);
+        let (add3, _prev3) = apply_optimistic_reaction_toggle(&mut reactions, "roger", 100001);
+        assert!(!add3, "case-insensitive toggle must remove 'ROGER' via 'roger'");
+
+        assert!(can_toggle_reaction_for_message_id("2185999"));
+        assert!(!can_toggle_reaction_for_message_id("pending-700-1"));
+        assert!(!can_toggle_reaction_for_message_id(""));
+        assert!(!can_toggle_reaction_for_message_id("   "));
+
+        // 4. BUG S3: Edit reconciliation preserves existing reactions when edit_chat omits reactions
+        let mut by_room: HashMap<u64, Vec<ChatMessage>> = HashMap::new();
+        by_room.insert(700, vec![ui_msg.clone()]);
+        let mut edited = ui_msg.clone();
+        edited.body = "Ship it (edited)".to_string();
+        edited.is_edited = true;
+        edited.reactions.clear();
+        reconcile_optimistic_send_ok(&mut by_room, 700, None, Some(edited));
+        assert_eq!(by_room[&700][0].body, "Ship it (edited)");
+        assert_eq!(
+            by_room[&700][0].reactions.len(),
+            2,
+            "editing a message must preserve existing reactions when server response omits them"
+        );
     }
 }

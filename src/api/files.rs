@@ -28,25 +28,6 @@ pub const MAX_TEXT_PREVIEW_BYTES: u64 = 2 * 1024 * 1024;
 pub const MAX_OFFICE_PREVIEW_BYTES: u64 = 25 * 1024 * 1024;
 pub const MAX_MEDIA_PREVIEW_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Progress snapshot emitted while streaming a download to disk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DownloadProgress {
-    pub downloaded_bytes: u64,
-    pub total_bytes: Option<u64>,
-}
-
-impl DownloadProgress {
-    /// Returns a progress ratio in `0.0..=1.0` when `total_bytes` is known and positive.
-    pub fn fraction(&self) -> f32 {
-        match self.total_bytes {
-            Some(total) if total > 0 => {
-                (self.downloaded_bytes as f64 / total as f64).clamp(0.0, 1.0) as f32
-            }
-            _ => 0.0,
-        }
-    }
-}
-
 /// Build the canonical Chatwork gateway binary download URL for `file_id`.
 pub fn build_download_url(base_url: &str, file_id: u64) -> String {
     format!(
@@ -1030,34 +1011,6 @@ mod tests {
                 "https://www.chatwork.com/gateway/download_file.php?file_id=42&bin=1",
                 "https://appdata.chatwork.com/preview/42.pdf",
             ]
-        );
-    }
-
-    #[test]
-    fn download_progress_fraction_is_clamped() {
-        assert_eq!(
-            DownloadProgress {
-                downloaded_bytes: 50,
-                total_bytes: Some(200),
-            }
-            .fraction(),
-            0.25
-        );
-        assert_eq!(
-            DownloadProgress {
-                downloaded_bytes: 300,
-                total_bytes: Some(200),
-            }
-            .fraction(),
-            1.0
-        );
-        assert_eq!(
-            DownloadProgress {
-                downloaded_bytes: 100,
-                total_bytes: None,
-            }
-            .fraction(),
-            0.0
         );
     }
 

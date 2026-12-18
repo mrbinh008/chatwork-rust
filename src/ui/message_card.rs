@@ -325,12 +325,16 @@ pub fn view<'a>(
     let row_gap = if compact { 10.0 } else { 12.0 };
     let time_hm = format_timestamp_hm(msg.send_time);
 
-    // Left avatar gutter (always on LEFT, matching www.chatwork.com)
+    // Left avatar gutter (always on LEFT, matching www.chatwork.com).
+    // Constant 20px minimum height on grouped rows guarantees every 1-line row
+    // clears the top-right hover action bar without clipping or hover height jitter.
+    const GROUPED_GUTTER_MIN_HEIGHT: f32 = 20.0;
     let avatar_col: Element<'a, UiMessage> = if !grouped {
         render_avatar(state, avatar_url, msg.account_id, &sender_name, avatar_size)
     } else if is_hovered && !time_hm.is_empty() {
         container(text(time_hm.clone()).size(10.0).color(p.text_muted))
             .width(Length::Fixed(avatar_size))
+            .height(Length::Fixed(GROUPED_GUTTER_MIN_HEIGHT))
             .align_x(alignment::Horizontal::Right)
             .padding(Padding {
                 top: 3.0,
@@ -340,7 +344,10 @@ pub fn view<'a>(
             })
             .into()
     } else {
-        space().width(Length::Fixed(avatar_size)).into()
+        space()
+            .width(Length::Fixed(avatar_size))
+            .height(Length::Fixed(GROUPED_GUTTER_MIN_HEIGHT))
+            .into()
     };
 
     // Full-width content column (Header + Borderless Body + Extra Attachments + Translation + Reactions)
@@ -493,20 +500,19 @@ pub fn view<'a>(
         content_col = content_col.push(render_inline_translation_card(&p, lang, msg, tr));
     }
 
-    // Reactions Pills Bar (left-aligned below message body)
-    if !msg.reactions.is_empty() {
+    // Reactions Pills Bar (left-aligned below message body; suppressed on deleted messages)
+    if should_show_reaction_bar(msg) {
         content_col = content_col.push(render_reaction_bar(
             state,
             &p,
             msg,
             alignment::Horizontal::Left,
-            is_hovered,
         ));
     }
 
     // Extended Reaction Picker Popover (when toggled open for this message)
     if is_reaction_picker_open && !msg.is_deleted {
-        content_col = content_col.push(render_extended_reaction_picker(&p, msg));
+        content_col = content_col.push(render_extended_reaction_picker(&p, lang, msg));
     }
 
     let row_body = row![avatar_col, content_col]
@@ -514,18 +520,7 @@ pub fn view<'a>(
         .align_y(alignment::Vertical::Top)
         .width(Length::Fill);
 
-    let top_pad = if grouped {
-        if compact {
-            3.0
-        } else {
-            4.0
-        }
-    } else if compact {
-        7.0
-    } else {
-        10.0
-    };
-    let bottom_pad = if compact { 6.0 } else { 9.0 };
+    let (top_pad, bottom_pad, hover_bar_top_pad) = message_row_vertical_layout(grouped, compact);
 
     let styled_row = container(row_body)
         .width(Length::Fill)
@@ -597,7 +592,7 @@ pub fn view<'a>(
             .width(Length::Fill)
             .align_x(alignment::Horizontal::Right)
             .padding(Padding {
-                top: 4.0,
+                top: hover_bar_top_pad,
                 right: 16.0,
                 bottom: 0.0,
                 left: 0.0,
@@ -967,6 +962,28 @@ fn render_centered_system_notice<'a>(
 
 /// Build the Web Chatwork floating hover action toolbar (Quick Reactions, Reply, Quote,
 /// Create Task, Edit, Copy Link, Bookmark, Translate, AI Reply, Delete).
+/// Official quick reactions displayed inline on the message hover action toolbar.
+fn hover_quick_reactions() -> &'static [(&'static str, &'static str, &'static str)] {
+    QUICK_REACTIONS
+}
+
+/// Whether the reaction pills bar should be mounted below a message.
+fn should_show_reaction_bar(msg: &ChatMessage) -> bool {
+    !msg.is_deleted && !msg.reactions.is_empty()
+}
+
+/// Returns `(row_top_pad, row_bottom_pad, hover_bar_top_pad)` so the floating hover action
+/// bar always fits inside `Stack::layout`'s `base_row` bounds even on 1-line compact grouped rows.
+fn message_row_vertical_layout(grouped: bool, compact: bool) -> (f32, f32, f32) {
+    match (grouped, compact) {
+        (true, true) => (3.0, 6.0, 1.0),
+        (true, false) => (4.0, 9.0, 1.0),
+        (false, true) => (7.0, 6.0, 2.0),
+        (false, false) => (10.0, 9.0, 4.0),
+    }
+}
+
+/// Floating hover action toolbar rendered at top-right of the active message row.
 fn render_hover_action_toolbar<'a>(
     p: &ChatworkPalette,
     lang: Language,
@@ -977,16 +994,16 @@ fn render_hover_action_toolbar<'a>(
     ai_enabled: bool,
 ) -> Element<'a, UiMessage> {
     let s = strings(lang);
-    let mut bar = row![].spacing(2.0).align_y(alignment::Vertical::Center);
+    let mut bar = row![].spacing(1.5).align_y(alignment::Vertical::Center);
 
-    // Quick reaction emoji buttons (top 4 inline + "+" button for full picker)
-    for &(key, emoji, label) in QUICK_REACTIONS.iter().take(4) {
+    // All 6 official Chatwork Web quick reaction buttons + "+" button for full picker
+    for &(key, emoji, label) in hover_quick_reactions() {
         let btn = button(
             text(emoji)
-                .size(13.0)
+                .size(12.5)
                 .shaping(text::Shaping::Advanced),
         )
-        .padding([2, 4])
+        .padding([2, 3])
         .style(theme::hover_action_button)
         .on_press(UiMessage::ToggleReaction {
             room_id: msg.room_id,
@@ -1006,7 +1023,7 @@ fn render_hover_action_toolbar<'a>(
             p.text_secondary
         },
     ))
-    .padding([3, 4])
+    .padding([2, 4])
     .style(theme::hover_action_button)
     .on_press(UiMessage::ToggleReactionPicker(if reaction_picker_open {
         None
@@ -1028,7 +1045,7 @@ fn render_hover_action_toolbar<'a>(
 
     // Reply
     let reply_btn = button(icons::icon(icons::reply(), 14.0, p.text_secondary))
-        .padding([3, 5])
+        .padding([2, 4])
         .style(theme::hover_action_button)
         .on_press(UiMessage::ReplyToMessage {
             room_id: msg.room_id,
@@ -1040,7 +1057,7 @@ fn render_hover_action_toolbar<'a>(
 
     // Quote
     let quote_btn = button(icons::icon(icons::quote(), 14.0, p.text_secondary))
-        .padding([3, 5])
+        .padding([2, 4])
         .style(theme::hover_action_button)
         .on_press(UiMessage::QuoteMessage {
             room_id: msg.room_id,
@@ -1052,7 +1069,7 @@ fn render_hover_action_toolbar<'a>(
 
     // Create Task
     let task_btn = button(icons::icon(icons::tasks(), 14.0, p.text_secondary))
-        .padding([3, 5])
+        .padding([2, 4])
         .style(theme::hover_action_button)
         .on_press(UiMessage::CreateTaskFromMessage {
             room_id: msg.room_id,
@@ -1068,7 +1085,7 @@ fn render_hover_action_toolbar<'a>(
     // Edit (own messages only)
     if is_me {
         let edit_btn = button(icons::icon(icons::edit(), 14.0, p.text_secondary))
-            .padding([3, 5])
+            .padding([2, 4])
             .style(theme::hover_action_button)
             .on_press(UiMessage::StartEditMessage {
                 room_id: msg.room_id,
@@ -1080,7 +1097,7 @@ fn render_hover_action_toolbar<'a>(
 
     // Copy Link
     let link_btn = button(icons::icon(icons::link(), 14.0, p.text_secondary))
-        .padding([3, 5])
+        .padding([2, 4])
         .style(theme::hover_action_button)
         .on_press(UiMessage::CopyMessageLink {
             room_id: msg.room_id,
@@ -1100,7 +1117,7 @@ fn render_hover_action_toolbar<'a>(
     };
     let select_plain = to_plain_text(&msg.body);
     let select_btn = button(icons::icon(icons::copy(), 14.0, p.text_secondary))
-        .padding([3, 5])
+        .padding([2, 4])
         .style(theme::hover_action_button)
         .on_press(UiMessage::StartMessageTextSelect {
             room_id: msg.room_id,
@@ -1124,7 +1141,7 @@ fn render_hover_action_toolbar<'a>(
         icons::icon(icons::bookmark(), 14.0, p.text_secondary)
     };
     let bm_btn = button(bm_icon)
-        .padding([3, 5])
+        .padding([2, 4])
         .style(theme::hover_action_button)
         .on_press(UiMessage::ToggleBookmark {
             room_id: msg.room_id,
@@ -1143,7 +1160,7 @@ fn render_hover_action_toolbar<'a>(
     // Translate (inline Vietnamese translation)
     let plain_for_translate = to_plain_text(&msg.body);
     let trans_btn = button(icons::icon(icons::translate(), 14.0, p.text_secondary))
-        .padding([3, 5])
+        .padding([2, 4])
         .style(theme::hover_action_button)
         .on_press(UiMessage::TranslateMessageInline {
             message_id: msg.message_id.clone(),
@@ -1168,7 +1185,7 @@ fn render_hover_action_toolbar<'a>(
             theme::hex(0x6D28D9)
         };
         let ai_btn = button(icons::icon(icons::sparkles(), 14.0, ai_tint))
-            .padding([3, 5])
+            .padding([2, 4])
             .style(theme::hover_action_button)
             .on_press(UiMessage::AiDraftReplyToMessage {
                 room_id: msg.room_id,
@@ -1181,7 +1198,7 @@ fn render_hover_action_toolbar<'a>(
     if is_me {
         let snippet: String = to_plain_text(&msg.body).chars().take(120).collect();
         let del_btn = button(icons::icon(icons::trash(), 14.0, p.danger))
-            .padding([3, 5])
+            .padding([2, 4])
             .style(theme::hover_action_button)
             .on_press(UiMessage::RequestDeleteMessage {
                 room_id: msg.room_id,
@@ -1192,7 +1209,7 @@ fn render_hover_action_toolbar<'a>(
     }
 
     container(bar)
-        .padding([3, 5])
+        .padding([2, 4])
         .style(theme::hover_action_bar)
         .into()
 }
@@ -1203,12 +1220,11 @@ fn render_reaction_bar<'a>(
     p: &ChatworkPalette,
     msg: &'a ChatMessage,
     align_x: alignment::Horizontal,
-    show_tooltips: bool,
 ) -> Element<'a, UiMessage> {
     let mut pills: Vec<Element<'a, UiMessage>> = Vec::with_capacity(msg.reactions.len() + 1);
 
     for r in &msg.reactions {
-        pills.push(render_reaction_pill(state, msg, r, show_tooltips));
+        pills.push(render_reaction_pill(state, msg, r));
     }
 
     // Small "+" add-reaction button at end of bar
@@ -1232,11 +1248,34 @@ fn render_reaction_bar<'a>(
         .into()
 }
 
+/// Compute stable tooltip text for a reaction pill (reactor names when available,
+/// falling back to the official reaction label so the pill widget tree tag never flips).
+fn reaction_pill_tooltip_text(state: &NativeAppState, r: &ReactionItem) -> String {
+    if !r.account_ids.is_empty() {
+        let names: Vec<String> = r
+            .account_ids
+            .iter()
+            .take(12)
+            .map(|&aid| state.resolve_account_name(aid))
+            .collect();
+        let mut tip = names.join(", ");
+        if r.account_ids.len() > 12 {
+            tip.push_str(&format!(" +{}", r.account_ids.len() - 12));
+        }
+        return tip;
+    }
+
+    ALL_REACTIONS
+        .iter()
+        .find(|&&(k, _, _)| k.eq_ignore_ascii_case(&r.reaction_type))
+        .map(|&(_, _, label)| label.to_string())
+        .unwrap_or_else(|| r.reaction_type.clone())
+}
+
 fn render_reaction_pill<'a>(
     state: &'a NativeAppState,
     msg: &'a ChatMessage,
     r: &'a ReactionItem,
-    show_tooltip: bool,
 ) -> Element<'a, UiMessage> {
     let emoji = if r.emoji.trim().is_empty() {
         reaction_emoji(&r.reaction_type).to_string()
@@ -1262,29 +1301,19 @@ fn render_reaction_pill<'a>(
         reaction_type: r.reaction_type.clone(),
     });
 
-    if !show_tooltip || r.account_ids.is_empty() {
-        return pill.into();
-    }
-
-    let names: Vec<String> = r
-        .account_ids
-        .iter()
-        .take(12)
-        .map(|&aid| state.resolve_account_name(aid))
-        .collect();
-    let mut tip = names.join(", ");
-    if r.account_ids.len() > 12 {
-        tip.push_str(&format!(" +{}", r.account_ids.len() - 12));
-    }
-
+    // Always wrap in `styled_tooltip` unconditionally so Iced's widget tree tag never
+    // switches between bare `Button` and `Tooltip(Button)` mid-click when `is_hovered` flips.
+    let tip = reaction_pill_tooltip_text(state, r);
     styled_tooltip(pill, tip, tooltip::Position::Top)
 }
 
 /// Extended reaction picker popover shown when the user clicks `+` on a message.
 fn render_extended_reaction_picker<'a>(
     p: &ChatworkPalette,
+    lang: Language,
     msg: &'a ChatMessage,
 ) -> Element<'a, UiMessage> {
+    let s = strings(lang);
     let items: Vec<Element<'a, UiMessage>> = ALL_REACTIONS
         .iter()
         .map(|&(key, emoji, label)| {
@@ -1309,17 +1338,26 @@ fn render_extended_reaction_picker<'a>(
         .style(theme::ghost_button)
         .on_press(UiMessage::ToggleReactionPicker(None));
 
-    let content = column![
-        row![
-            row(items)
-                .spacing(3.0)
-                .wrap()
-                .vertical_spacing(3.0),
-            close_btn,
-        ]
-        .spacing(6.0)
-        .align_y(alignment::Vertical::Top),
-    ];
+    let header = row![
+        text(s.react)
+            .size(11.5)
+            .font(theme::font_semibold())
+            .color(p.text_secondary)
+            .shaping(text::Shaping::Advanced),
+        space::horizontal(),
+        close_btn,
+    ]
+    .align_y(alignment::Vertical::Center)
+    .width(Length::Fill);
+
+    let grid = row(items)
+        .spacing(3.0)
+        .wrap()
+        .vertical_spacing(3.0);
+
+    let content = column![header, grid]
+        .spacing(4.0)
+        .width(Length::Fill);
 
     container(content)
         .max_width(340.0)
@@ -3400,5 +3438,61 @@ mod tests {
         let to_pname = parse_bbcode("[To:55][pname:55] vui lòng kiểm tra");
         let to_plain = flatten_parsed_nodes_plain(&state, &to_pname, 1, Language::Vi);
         assert_eq!(to_plain, "TO Nguyen Van A vui lòng kiểm tra");
+    }
+
+    #[test]
+    fn reaction_ui_exposes_all_six_quick_reactions_guards_deleted_and_prevents_compact_clip() {
+        // 1. All 6 official Chatwork Web preset reactions appear on the hover bar
+        let keys: Vec<&str> = hover_quick_reactions().iter().map(|&(k, _, _)| k).collect();
+        assert_eq!(keys, vec!["roger", "bow", "cracker", "dance", "clap", "yes"]);
+
+        // 2. Deleted messages suppress the reaction bar even if cached reactions exist
+        let sample_reaction = ReactionItem {
+            reaction_type: "roger".to_string(),
+            emoji: "🫡".to_string(),
+            count: 2,
+            reacted_by_me: true,
+            account_ids: vec![101, 202],
+        };
+        let mut msg = ChatMessage {
+            message_id: "9001".to_string(),
+            room_id: 42,
+            account_id: 101,
+            body: "ok".to_string(),
+            reactions: vec![sample_reaction.clone()],
+            is_deleted: false,
+            ..ChatMessage::default()
+        };
+        assert!(should_show_reaction_bar(&msg));
+        msg.is_deleted = true;
+        assert!(!should_show_reaction_bar(&msg));
+        msg.is_deleted = false;
+        msg.reactions.clear();
+        assert!(!should_show_reaction_bar(&msg));
+
+        // 3. Compact & grouped hover bar top padding always fits inside minimum grouped row height
+        let (c_top, c_bot, c_bar_top) = message_row_vertical_layout(true, true);
+        let compact_grouped_min_h = c_top + 20.0 + c_bot + 1.0;
+        assert_eq!(c_bar_top, 1.0);
+        assert!(compact_grouped_min_h >= c_bar_top + 25.0);
+
+        // 4. Reaction pill tooltip text stays populated whether account_ids are present or empty
+        let mut state = NativeAppState::new(crate::config::AppConfig::default());
+        state.contacts.push(crate::ui::state::ContactItem {
+            account_id: 101,
+            name: "Alice".to_string(),
+            chatwork_id: "alice".to_string(),
+            avatar_url: String::new(),
+            organization_name: String::new(),
+            department: String::new(),
+            room_id: None,
+        });
+        let tip_with_ids = reaction_pill_tooltip_text(&state, &sample_reaction);
+        assert!(tip_with_ids.contains("Alice"));
+        let empty_ids_reaction = ReactionItem {
+            account_ids: Vec::new(),
+            ..sample_reaction
+        };
+        assert_eq!(reaction_pill_tooltip_text(&state, &empty_ids_reaction), "Roger");
     }
 }

@@ -686,12 +686,16 @@ impl ChatworkClient {
     }
 
     async fn execute_reaction_probe(&self, probe: &ReactionProbe) -> Result<Value, ApiError> {
+        const EXTRA_HEADERS: &[(&str, &str)] = &[("x-cw-task-edit-multi-enabled", "true")];
         match &probe.transport {
             ReactionTransport::PostGateway {
                 endpoint,
                 query,
                 pdata,
-            } => self.post_gateway(endpoint, query, pdata.clone()).await,
+            } => {
+                self.post_gateway_with_headers(endpoint, query, pdata.clone(), EXTRA_HEADERS)
+                    .await
+            }
             ReactionTransport::PostGatewayCmd { cmd, query, pdata } => {
                 self.post_gateway_cmd(cmd, query, pdata.clone()).await
             }
@@ -1607,7 +1611,7 @@ where
 {
     let op = format!("toggle_reaction room={room_id} msg={message_id}");
     let val = run_gateway_probe_ladder(&op, probes, exec).await?;
-    Ok(parse_reaction_response(&val, room_id, message_id, my_id))
+    parse_reaction_response(&val, room_id, message_id, my_id)
 }
 
 fn parse_reaction_response(
@@ -1615,22 +1619,37 @@ fn parse_reaction_response(
     room_id: u64,
     message_id: &str,
     my_id: u64,
-) -> Vec<Reaction> {
+) -> Result<Vec<Reaction>, ApiError> {
+    if let Some(err_code) = json
+        .get("result")
+        .and_then(Value::as_object)
+        .map(|o| pick_str(o, &["error", "error_code"]))
+        .filter(|s| !s.is_empty())
+    {
+        return Err(ApiError::GatewayError {
+            code: err_code.clone(),
+            message: format!("Chatwork rejected reaction ({err_code})"),
+        });
+    }
+
     let result = json.get("result").unwrap_or(json);
+    if result.is_array() {
+        return Ok(parse_reactions(result, my_id));
+    }
     if let Some(v) = result.get("reactions").or_else(|| result.get("r")) {
-        return parse_reactions(v, my_id);
+        return Ok(parse_reactions(v, my_id));
     }
     let msgs = parse_messages(json, room_id, my_id);
     if !msgs.is_empty() {
         if let Some(found) = msgs.iter().find(|m| m.message_id == message_id) {
-            return found.reactions.clone();
+            return Ok(found.reactions.clone());
         }
-        return msgs[0].reactions.clone();
+        return Ok(msgs[0].reactions.clone());
     }
     if let Some(v) = json.get("reactions").or_else(|| json.get("r")) {
-        return parse_reactions(v, my_id);
+        return Ok(parse_reactions(v, my_id));
     }
-    Vec::new()
+    Ok(Vec::new())
 }
 
 fn compute_has_more_older(messages: &[Message]) -> bool {
@@ -2240,9 +2259,52 @@ mod tests {
             5001,
             "184500001",
             1001,
-        );
+        )
+        .expect("top-level reactions should parse");
         assert_eq!(top_level.len(), 1);
         assert_eq!(top_level[0].reaction_type, "bow");
+
+        // 8. Live `result: []` (empty array success), `result: [{ reaction_type, accounts }]`,
+        //    and logical error `result: { "error": "REACTION_DENIED" }` under `status.success == true`.
+        let empty_arr = parse_reaction_response(
+            &json!({ "status": { "success": true }, "result": [] }),
+            5001,
+            "184500001",
+            100001,
+        )
+        .expect("result: [] must succeed cleanly");
+        assert!(empty_arr.is_empty());
+
+        let direct_arr = parse_reaction_response(
+            &json!({
+                "status": { "success": true },
+                "result": [
+                    { "reaction_type": "roger", "accounts": [{ "id": "100001" }] }
+                ]
+            }),
+            5001,
+            "184500001",
+            100001,
+        )
+        .expect("result array of live reactions must parse");
+        assert_eq!(direct_arr.len(), 1);
+        assert_eq!(direct_arr[0].reaction_type, "roger");
+        assert_eq!(direct_arr[0].count, 1);
+        assert!(direct_arr[0].reacted_by_me);
+
+        let logical_err = parse_reaction_response(
+            &json!({
+                "status": { "success": true },
+                "result": { "error": "REACTION_DENIED" }
+            }),
+            5001,
+            "184500001",
+            100001,
+        );
+        assert!(matches!(
+            logical_err,
+            Err(ApiError::GatewayError { ref code, .. }) if code == "REACTION_DENIED"
+        ));
     }
 
     #[tokio::test]

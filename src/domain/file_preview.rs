@@ -8,7 +8,6 @@
 //! - XLSX worksheets (via `zip` + `quick-xml`, max 200 rows x 50 cols per sheet): up to 25 MiB
 //! - Images & PDF & Video: up to 64 MiB (validates `%PDF-` header within first 1 KiB)
 
-use crate::domain::mention::normalize_search;
 use quick_xml::events::Event;
 use quick_xml::Reader as XmlReader;
 use serde::{Deserialize, Serialize};
@@ -38,48 +37,6 @@ pub enum FileCategory {
     Other,
 }
 
-/// Filter chip selection in the THK File Manager.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum FileCategoryFilter {
-    #[default]
-    All,
-    Image,
-    Document,
-    Video,
-    Other,
-}
-
-impl FileCategoryFilter {
-    pub const ALL: [FileCategoryFilter; 5] = [
-        FileCategoryFilter::All,
-        FileCategoryFilter::Image,
-        FileCategoryFilter::Document,
-        FileCategoryFilter::Video,
-        FileCategoryFilter::Other,
-    ];
-
-    pub fn matches(self, category: FileCategory) -> bool {
-        match self {
-            Self::All => true,
-            Self::Image => category == FileCategory::Image,
-            Self::Document => category == FileCategory::Document,
-            Self::Video => category == FileCategory::Video,
-            Self::Other => category == FileCategory::Other,
-        }
-    }
-}
-
-/// Counts of files per category for File Manager filter chips.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CategoryCounts {
-    pub all: usize,
-    pub image: usize,
-    pub document: usize,
-    pub video: usize,
-    pub other: usize,
-}
-
 /// Specific preview handler type matching `src/file-preview.js`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -104,22 +61,6 @@ impl PreviewKind {
             Self::Unsupported => 0,
         }
     }
-}
-
-/// Lightweight file metadata entry for filtering and display.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct FileMetadata {
-    pub file_id: u64,
-    pub name: String,
-    pub mime: String,
-    pub category: FileCategory,
-    pub size: u64,
-    pub uploader_id: u64,
-    pub uploader_name: String,
-    pub uploaded_at: i64,
-    pub download_url: String,
-    pub preview_url: String,
-    pub thumbnail_url: String,
 }
 
 /// Extracted PowerPoint slide content.
@@ -298,57 +239,6 @@ pub fn check_size_limit(kind: PreviewKind, size: u64) -> Result<(), PreviewError
     Ok(())
 }
 
-/// Check whether a file matches the selected category chip and accent-insensitive query
-/// against filename + uploader name (1:1 parity with `filterFiles` in `src/files.js`).
-pub fn matches_file_filter(
-    name: &str,
-    uploader_name: &str,
-    category: FileCategory,
-    filter: FileCategoryFilter,
-    query: &str,
-) -> bool {
-    if !filter.matches(category) {
-        return false;
-    }
-    let norm_query = normalize_search(query.trim());
-    if norm_query.is_empty() {
-        return true;
-    }
-    let haystack = normalize_search(&format!("{name} {uploader_name}"));
-    norm_query
-        .split_whitespace()
-        .all(|token| haystack.contains(token))
-}
-
-/// Filter a slice of `FileMetadata` by category chip and accent-insensitive query.
-pub fn filter_files<'a>(
-    files: &'a [FileMetadata],
-    filter: FileCategoryFilter,
-    query: &str,
-) -> Vec<&'a FileMetadata> {
-    files
-        .iter()
-        .filter(|f| matches_file_filter(&f.name, &f.uploader_name, f.category, filter, query))
-        .collect()
-}
-
-/// Compute counts for all 5 File Manager category chips.
-pub fn count_categories(files: &[FileMetadata]) -> CategoryCounts {
-    let mut counts = CategoryCounts {
-        all: files.len(),
-        ..Default::default()
-    };
-    for file in files {
-        match file.category {
-            FileCategory::Image => counts.image += 1,
-            FileCategory::Document => counts.document += 1,
-            FileCategory::Video => counts.video += 1,
-            FileCategory::Other => counts.other += 1,
-        }
-    }
-    counts
-}
-
 /// Format byte sizes cleanly (`B`, `KB`, `MB`, `GB`), matching `sizeLabel` in `src/files.js`.
 pub fn format_file_size(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
@@ -368,31 +258,6 @@ pub fn format_file_size(bytes: u64) -> String {
     } else {
         format!("{bytes} B")
     }
-}
-
-/// Verify that a file download/preview URL belongs to a trusted Chatwork / KDDI host
-/// without embedded credentials (1:1 parity with `trustedUrl` in `src/files.js`).
-pub fn is_trusted_chatwork_url(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let Ok(parsed) = url::Url::parse(trimmed) else {
-        return false;
-    };
-    if !matches!(parsed.scheme(), "https" | "http") {
-        return false;
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return false;
-    }
-    let Some(host) = parsed.host_str() else {
-        return false;
-    };
-    let host_lower = host.to_ascii_lowercase();
-    ["chatwork.com", "kcw.kddi.ne.jp", "kcw.kddi.com"]
-        .iter()
-        .any(|domain| host_lower == *domain || host_lower.ends_with(&format!(".{domain}")))
 }
 
 /// Dispatch native in-app preview extraction for `bytes` according to `filename` and `mime`.
@@ -1086,52 +951,6 @@ mod tests {
             detect_preview_kind("backup.zip", ""),
             PreviewKind::Unsupported
         );
-    }
-
-    #[test]
-    fn filters_accent_insensitively_and_validates_trusted_urls() {
-        let files = vec![
-            FileMetadata {
-                file_id: 1,
-                name: "Spec.pdf".into(),
-                category: FileCategory::Document,
-                uploader_name: "Nguyễn Văn Đức".into(),
-                ..Default::default()
-            },
-            FileMetadata {
-                file_id: 2,
-                name: "clip.mp4".into(),
-                category: FileCategory::Video,
-                uploader_name: "Tanaka".into(),
-                ..Default::default()
-            },
-        ];
-        let matched = filter_files(&files, FileCategoryFilter::Document, "nguyen duc");
-        assert_eq!(matched.len(), 1);
-        assert_eq!(matched[0].file_id, 1);
-
-        assert_eq!(
-            filter_files(&files, FileCategoryFilter::Video, "CLIP").len(),
-            1
-        );
-        assert_eq!(
-            filter_files(&files, FileCategoryFilter::Image, "spec").len(),
-            0
-        );
-
-        assert!(is_trusted_chatwork_url(
-            "https://appdata.chatwork.com/gateway/download_file.php?file_id=102"
-        ));
-        assert!(is_trusted_chatwork_url(
-            "https://kcw.kddi.ne.jp/gateway/download_file.php?file_id=1"
-        ));
-        assert!(!is_trusted_chatwork_url("javascript:alert(1)"));
-        assert!(!is_trusted_chatwork_url(
-            "https://chatwork.com.evil.test/download"
-        ));
-        assert!(!is_trusted_chatwork_url(
-            "https://user:pass@www.chatwork.com/file"
-        ));
     }
 
     #[test]

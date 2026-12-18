@@ -36,11 +36,6 @@ impl SaveDialog {
         }
     }
 
-    /// Create an unowned Save As dialog (safe to invoke from background/async tasks in Iced).
-    pub fn unowned() -> Self {
-        Self::from_hwnd(0)
-    }
-
     #[cfg(windows)]
     pub fn choose(&self, suggested: &Path) -> io::Result<Option<PathBuf>> {
         use std::{
@@ -236,8 +231,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn constructs_from_hwnd_and_unowned() {
-        let _unowned = SaveDialog::unowned();
+    fn constructs_from_hwnd_and_default() {
         let _default = SaveDialog::default();
         let _owned = SaveDialog::from_hwnd(12345);
     }

@@ -37,7 +37,8 @@ if [[ "$BACKEND" == rust ]]; then
   cargo --version
   if [[ "$(uname -s)" == Darwin && "${THK_SKIP_TESTS:-0}" != "1" ]]; then
     printf 'Running Rust unit & integration tests...\n'
-    cargo test --locked --color never
+    LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 RUST_BACKTRACE=1 RUST_MIN_STACK=16777216 \
+      cargo test --locked --color never -- --test-threads=1
   fi
 else
   xcrun swiftc --version

@@ -6,10 +6,6 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::domain::i18n::{strings, Language};
 
-/// Default room-name markers for conditional THK Toolkit tools.
-pub const ATTENDANCE_ROOM_MARKER: &str = "Attendance infor_THKHN";
-pub const CODE_REVIEW_ROOM_MARKER: &str = "【HN】Source Code Review";
-
 /// All customizable THK Toolkit actions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,16 +95,6 @@ impl ShortcutAction {
             Self::PullRequest => KeyCombo::new(true, true, false, "R"),
             Self::Files => KeyCombo::new(true, true, false, "F"),
             Self::TranslatePage => KeyCombo::new(true, true, false, "T"),
-        }
-    }
-
-    /// Whether this tool is visible by default for a given room name
-    /// (1:1 parity with `defaultShortcutVisible` in `src/toolkit.js`).
-    pub fn default_visible_in_room(self, room_name: &str) -> bool {
-        match self {
-            Self::Leave => room_name.contains(ATTENDANCE_ROOM_MARKER),
-            Self::PullRequest => room_name.contains(CODE_REVIEW_ROOM_MARKER),
-            _ => true,
         }
     }
 }
@@ -219,26 +205,6 @@ impl KeyCombo {
         }
         parts.push(&self.key);
         parts.join("+")
-    }
-
-    /// Format using compact macOS glyphs (`"⌘⇧I"`) when `is_mac` is true,
-    /// otherwise `"Ctrl+Shift+I"`.
-    pub fn format_compact(&self, is_mac: bool) -> String {
-        if !is_mac {
-            return self.format_display(false);
-        }
-        let mut out = String::new();
-        if self.primary {
-            out.push('⌘');
-        }
-        if self.alt {
-            out.push('⌥');
-        }
-        if self.shift {
-            out.push('⇧');
-        }
-        out.push_str(&self.key);
-        out
     }
 
     /// Format for the current compile target OS.
@@ -369,11 +335,6 @@ impl ShortcutMap {
         self.overrides.remove(&action);
     }
 
-    /// Restore all actions to their defaults.
-    pub fn reset_all(&mut self) {
-        self.overrides.clear();
-    }
-
     /// Whether `action` currently has a non-default binding.
     pub fn is_customized(&self, action: ShortcutAction) -> bool {
         self.overrides.contains_key(&action)
@@ -421,25 +382,6 @@ impl ShortcutMap {
     }
 }
 
-/// Evaluate whether a THK toolbar button is visible in a given room, applying:
-/// per-room override -> global preference -> room-name default.
-pub fn is_toolbar_action_visible(
-    action: ShortcutAction,
-    room_id: u64,
-    room_name: &str,
-    global_prefs: &HashMap<String, bool>,
-    room_prefs: &HashMap<u64, HashMap<String, bool>>,
-) -> bool {
-    let key = action.key_id();
-    if let Some(local) = room_prefs.get(&room_id).and_then(|m| m.get(key)) {
-        return *local;
-    }
-    if let Some(global) = global_prefs.get(key) {
-        return *global;
-    }
-    action.default_visible_in_room(room_name)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,7 +423,6 @@ mod tests {
         let combo = KeyCombo::parse("cmd + shift + t").unwrap();
         assert_eq!(combo.format_display(false), "Ctrl+Shift+T");
         assert_eq!(combo.format_display(true), "Cmd+Shift+T");
-        assert_eq!(combo.format_compact(true), "⌘⇧T");
 
         assert!(KeyCombo::parse("Ctrl").is_none());
         assert!(KeyCombo::parse("").is_none());
@@ -527,52 +468,6 @@ mod tests {
             map.find_match(true, false, false, false, "i"),
             Some(ShortcutAction::Info)
         );
-    }
-
-    #[test]
-    fn toolbar_visibility_respects_room_override_then_global_then_default() {
-        let mut global = HashMap::new();
-        let mut per_room = HashMap::new();
-
-        assert!(is_toolbar_action_visible(
-            ShortcutAction::Leave,
-            1,
-            "Attendance infor_THKHN",
-            &global,
-            &per_room
-        ));
-        assert!(!is_toolbar_action_visible(
-            ShortcutAction::Leave,
-            2,
-            "General Chat",
-            &global,
-            &per_room
-        ));
-        assert!(is_toolbar_action_visible(
-            ShortcutAction::PullRequest,
-            3,
-            "【HN】Source Code Review",
-            &global,
-            &per_room
-        ));
-
-        global.insert("leave".to_string(), true);
-        assert!(is_toolbar_action_visible(
-            ShortcutAction::Leave,
-            2,
-            "General Chat",
-            &global,
-            &per_room
-        ));
-
-        per_room.insert(2, HashMap::from([("leave".to_string(), false)]));
-        assert!(!is_toolbar_action_visible(
-            ShortcutAction::Leave,
-            2,
-            "General Chat",
-            &global,
-            &per_room
-        ));
     }
 
     #[test]

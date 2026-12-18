@@ -73,10 +73,6 @@ impl DownloadManager {
         }
     }
 
-    pub fn directory(&self) -> &Path {
-        &self.directory
-    }
-
     pub fn destination(&self, suggested: &Path) -> io::Result<PathBuf> {
         let directory = if self.directory.is_absolute() {
             self.directory.clone()
@@ -129,15 +125,6 @@ impl DownloadManager {
             path.to_path_buf()
         };
         self.reserved.insert(key);
-    }
-
-    pub fn release_destination(&mut self, path: &Path) {
-        let key = if cfg!(windows) {
-            PathBuf::from(path.to_string_lossy().to_lowercase())
-        } else {
-            path.to_path_buf()
-        };
-        self.reserved.remove(&key);
     }
 }
 
@@ -223,9 +210,6 @@ mod tests {
             std::fs::read_to_string(root.join("report.txt")).unwrap(),
             "existing"
         );
-        manager.release_destination(&first);
-        let released = manager.destination(Path::new("report.txt")).unwrap();
-        assert_eq!(released, first);
         std::fs::remove_file(root.join("report.txt")).unwrap();
         std::fs::remove_dir(root).unwrap();
     }

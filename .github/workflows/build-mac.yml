@@ -32,7 +32,24 @@ jobs:
           node-version: '22'
 
       - name: Run Rust unit & integration tests
-        run: cargo test --locked --color never
+        env:
+          LANG: en_US.UTF-8
+          LC_ALL: en_US.UTF-8
+          RUST_BACKTRACE: "1"
+          RUST_MIN_STACK: "16777216"
+        run: |
+          cargo test --locked --color never -- --test-threads=1 || {
+            rc=$?
+            echo "=== cargo test failed with exit $rc; checking macOS crash reports ===" >&2
+            latest_ips=$(ls -t ~/Library/Logs/DiagnosticReports/chatwork*.ips 2>/dev/null | head -n 1 || true)
+            if [[ -n "$latest_ips" ]]; then
+              echo "=== Latest crash report: $latest_ips ===" >&2
+              head -n 140 "$latest_ips" >&2
+            else
+              echo "No chatwork*.ips crash reports found in ~/Library/Logs/DiagnosticReports" >&2
+            fi
+            exit "$rc"
+          }
 
       - name: Build Universal macOS app bundle (Rust Native UI)
         run: |

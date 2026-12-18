@@ -51,7 +51,24 @@ jobs:
           version=$(awk -F '"' '/^version[[:space:]]*=/{print $2; exit}' Cargo.toml)
           if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then echo 'Git tag and Cargo version must match'; exit 1; fi
       - name: Run Rust tests
-        run: cargo test --locked --color never
+        env:
+          LANG: en_US.UTF-8
+          LC_ALL: en_US.UTF-8
+          RUST_BACKTRACE: "1"
+          RUST_MIN_STACK: "16777216"
+        run: |
+          cargo test --locked --color never -- --test-threads=1 || {
+            rc=$?
+            echo "=== cargo test failed with exit $rc; checking macOS crash reports ===" >&2
+            latest_ips=$(ls -t ~/Library/Logs/DiagnosticReports/chatwork*.ips 2>/dev/null | head -n 1 || true)
+            if [[ -n "$latest_ips" ]]; then
+              echo "=== Latest crash report: $latest_ips ===" >&2
+              head -n 140 "$latest_ips" >&2
+            else
+              echo "No chatwork*.ips crash reports found in ~/Library/Logs/DiagnosticReports" >&2
+            fi
+            exit "$rc"
+          }
       - name: Build Universal macOS app (Rust Native UI)
         run: |
           version=$(awk -F '"' '/^version[[:space:]]*=/{print $2; exit}' Cargo.toml)

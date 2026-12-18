@@ -6,47 +6,9 @@
 //! and often mix numeric and string IDs. Every parser here tolerates both shapes and unwraps
 //! nested `{ "value": ... }` wrappers.
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-
-// ── Schema-tolerant primitive wrappers ───────────────────────────────────────
-
-/// Deserializes a `u64` ID from an integer, string, float, or `{ "value": ... }` wrapper.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
-#[serde(transparent)]
-pub struct FlexId(pub u64);
-
-impl<'de> Deserialize<'de> for FlexId {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        Ok(FlexId(value_to_u64(&value).unwrap_or(0)))
-    }
-}
-
-/// Deserializes a `String` from a string, number, bool, null, or `{ "value": ... }` wrapper.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize)]
-#[serde(transparent)]
-pub struct FlexString(pub String);
-
-impl<'de> Deserialize<'de> for FlexString {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        Ok(FlexString(value_to_string(&value)))
-    }
-}
-
-/// Deserializes an `i64` (e.g., Unix timestamp) from integer, float, string, or null.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
-#[serde(transparent)]
-pub struct FlexI64(pub i64);
-
-impl<'de> Deserialize<'de> for FlexI64 {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        Ok(FlexI64(value_to_i64(&value).unwrap_or(0)))
-    }
-}
 
 /// Unwrap nested `{ "value": ... }` objects (seen in Chatwork domain repositories).
 pub fn unwrap_value<'a>(mut value: &'a Value) -> &'a Value {
@@ -808,14 +770,6 @@ pub struct Room {
     pub invite_link_enabled: bool,
     #[serde(default)]
     pub invite_link_url: Option<String>,
-}
-
-impl Room {
-    /// Returns true if this is a THK Attendance room where Quick Leave is enabled by default.
-    pub fn is_attendance_room(&self) -> bool {
-        let lower = self.name.to_ascii_lowercase();
-        lower.contains("attendance infor_thkhn") || lower.contains("attendance_thkhn")
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -3007,6 +2961,23 @@ pub fn parse_message(
     })
 }
 
+fn push_reaction_account_id(entry: &mut Vec<u64>, val: &Value) {
+    if let Some(id) = value_to_u64(val).filter(|&id| id > 0) {
+        if !entry.contains(&id) {
+            entry.push(id);
+        }
+        return;
+    }
+    if let Some(obj) = unwrap_value(val).as_object() {
+        if let Some(id) = pick_u64(obj, &["id", "account_id", "aid", "user_id"]).filter(|&id| id > 0)
+        {
+            if !entry.contains(&id) {
+                entry.push(id);
+            }
+        }
+    }
+}
+
 pub fn parse_reactions(raw: &Value, my_id: u64) -> Vec<Reaction> {
     let mut grouped: HashMap<String, Vec<u64>> = HashMap::new();
     let mut explicit_counts: HashMap<String, u32> = HashMap::new();
@@ -3019,7 +2990,7 @@ pub fn parse_reactions(raw: &Value, my_id: u64) -> Vec<Reaction> {
                 let Some(obj) = item.as_object() else {
                     continue;
                 };
-                let rtype = pick_str(obj, &["reaction_type", "type", "r_type", "rt", "name"]);
+                let rtype = pick_str(obj, &["reaction_type", "type", "r_type", "rt", "name", "t"]);
                 if rtype.is_empty() {
                     continue;
                 }
@@ -3027,16 +2998,17 @@ pub fn parse_reactions(raw: &Value, my_id: u64) -> Vec<Reaction> {
                     order.push(rtype.clone());
                 }
                 let entry = grouped.entry(rtype.clone()).or_default();
-                if let Some(aids) = obj.get("account_ids").or_else(|| obj.get("aids")).and_then(Value::as_array) {
+                if let Some(aids) = obj
+                    .get("accounts")
+                    .or_else(|| obj.get("account_ids"))
+                    .or_else(|| obj.get("aids"))
+                    .and_then(Value::as_array)
+                {
                     for a in aids {
-                        if let Some(id) = value_to_u64(a) {
-                            if !entry.contains(&id) {
-                                entry.push(id);
-                            }
-                        }
+                        push_reaction_account_id(entry, a);
                     }
-                } else if let Some(aid) = pick_u64(obj, &["account_id", "aid", "user_id"]) {
-                    if !entry.contains(&aid) {
+                } else if let Some(aid) = pick_u64(obj, &["account_id", "aid", "user_id", "id"]) {
+                    if aid > 0 && !entry.contains(&aid) {
                         entry.push(aid);
                     }
                 }
@@ -3058,11 +3030,7 @@ pub fn parse_reactions(raw: &Value, my_id: u64) -> Vec<Reaction> {
                 match val {
                     Value::Array(arr) => {
                         for a in arr {
-                            if let Some(id) = value_to_u64(a) {
-                                if !entry.contains(&id) {
-                                    entry.push(id);
-                                }
-                            }
+                            push_reaction_account_id(entry, a);
                         }
                     }
                     Value::Number(n) => {
@@ -3071,16 +3039,17 @@ pub fn parse_reactions(raw: &Value, my_id: u64) -> Vec<Reaction> {
                         }
                     }
                     Value::Object(inner) => {
-                        if let Some(aids) = inner.get("account_ids").and_then(Value::as_array) {
+                        if let Some(aids) = inner
+                            .get("accounts")
+                            .or_else(|| inner.get("account_ids"))
+                            .or_else(|| inner.get("aids"))
+                            .and_then(Value::as_array)
+                        {
                             for a in aids {
-                                if let Some(id) = value_to_u64(a) {
-                                    if !entry.contains(&id) {
-                                        entry.push(id);
-                                    }
-                                }
+                                push_reaction_account_id(entry, a);
                             }
                         }
-                        if let Some(cnt) = pick_u32(inner, &["count", "num"]) {
+                        if let Some(cnt) = pick_u32(inner, &["count", "num", "c"]) {
                             explicit_counts.insert(rtype.clone(), cnt);
                         }
                     }
@@ -3095,10 +3064,12 @@ pub fn parse_reactions(raw: &Value, my_id: u64) -> Vec<Reaction> {
         .into_iter()
         .filter_map(|rtype| {
             let account_ids = grouped.remove(&rtype).unwrap_or_default();
-            let count = explicit_counts
-                .get(&rtype)
-                .copied()
-                .unwrap_or(account_ids.len() as u32);
+            let len_count = account_ids.len() as u32;
+            let count = match explicit_counts.get(&rtype).copied() {
+                Some(c) if len_count > 0 => c.max(len_count),
+                Some(c) => c,
+                None => len_count,
+            };
             if count == 0 && account_ids.is_empty() {
                 return None;
             }
@@ -4223,24 +4194,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn flex_types_accept_numbers_strings_and_wrapped_values() {
-        let id_from_str: FlexId = serde_json::from_value(json!("987654")).unwrap();
-        let id_from_num: FlexId = serde_json::from_value(json!(987654)).unwrap();
-        let id_from_obj: FlexId = serde_json::from_value(json!({"value": "42"})).unwrap();
-        assert_eq!(id_from_str.0, 987654);
-        assert_eq!(id_from_num.0, 987654);
-        assert_eq!(id_from_obj.0, 42);
-
-        let s_from_num: FlexString = serde_json::from_value(json!(12345)).unwrap();
-        let s_from_null: FlexString = serde_json::from_value(Value::Null).unwrap();
-        assert_eq!(s_from_num.0, "12345");
-        assert_eq!(s_from_null.0, "");
-
-        let ts: FlexI64 = serde_json::from_value(json!("1700000123")).unwrap();
-        assert_eq!(ts.0, 1700000123);
-    }
-
-    #[test]
     fn parse_init_load_handles_compact_and_verbose_chatwork_schemas() {
         let payload = json!({
             "status": { "success": true },
@@ -4296,7 +4249,6 @@ mod tests {
         assert_eq!(group.room_type, RoomType::Group);
         assert_eq!(group.role, RoomRole::Admin);
         assert!(group.sticky);
-        assert!(group.is_attendance_room());
         assert_eq!(group.unread_num, 5);
         assert_eq!(group.mention_num, 2);
         assert_eq!(group.mytask_num, 1);
@@ -4347,6 +4299,43 @@ mod tests {
         assert_eq!(msgs[0].reactions.len(), 1);
         assert_eq!(msgs[0].reactions[0].count, 2);
         assert!(msgs[0].reactions[0].reacted_by_me);
+
+        // Live Chatwork Web `load_chat.php` reaction shape: `accounts: [{ "id": "<string_id>" }]`
+        // without explicit `count` or `account_ids` keys, plus `"t"` fallback reaction_type key.
+        let live_msg_json = json!({
+            "result": {
+                "chat_list": [
+                    {
+                        "id": "2185000000000000099",
+                        "aid": "200002",
+                        "msg": "Great work!",
+                        "tm": 1797500100,
+                        "utm": 0,
+                        "reactions": [
+                            {
+                                "reaction_type": "roger",
+                                "accounts": [{ "id": "100001" }, { "id": "200002" }]
+                            },
+                            {
+                                "t": "moreSmile",
+                                "accounts": [{ "id": 300003 }]
+                            }
+                        ]
+                    }
+                ]
+            }
+        });
+        let live_msgs = parse_messages(&live_msg_json, 5001, 100001);
+        assert_eq!(live_msgs.len(), 1);
+        assert_eq!(live_msgs[0].reactions.len(), 2);
+        assert_eq!(live_msgs[0].reactions[0].reaction_type, "roger");
+        assert_eq!(live_msgs[0].reactions[0].count, 2);
+        assert_eq!(live_msgs[0].reactions[0].account_ids, vec![100001, 200002]);
+        assert!(live_msgs[0].reactions[0].reacted_by_me);
+        assert_eq!(live_msgs[0].reactions[1].reaction_type, "moreSmile");
+        assert_eq!(live_msgs[0].reactions[1].count, 1);
+        assert_eq!(live_msgs[0].reactions[1].account_ids, vec![300003]);
+        assert!(!live_msgs[0].reactions[1].reacted_by_me);
 
         let file_json = json!({
             "result": {

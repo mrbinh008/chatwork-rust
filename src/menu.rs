@@ -405,39 +405,20 @@ pub fn build_native_menu_bar() -> Menu {
     menu
 }
 
-/// Attach a `muda::Menu` to a raw Win32 `HWND` (`isize`) on Windows,
-/// or to `NSApp` on macOS. Safe no-op when `hwnd == 0` on Windows.
+/// Attach a `muda::Menu` to a raw Win32 `HWND` (`isize`) on Windows.
+/// Safe no-op when `hwnd == 0`.
+#[cfg(windows)]
 pub fn init_menu_for_hwnd(menu: &Menu, hwnd: isize) -> Result<(), muda::Error> {
-    #[cfg(windows)]
-    {
-        if hwnd == 0 {
-            return Ok(());
-        }
-        unsafe { menu.init_for_hwnd(hwnd) }
+    if hwnd == 0 {
+        return Ok(());
     }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = hwnd;
-        menu.init_for_nsapp();
-        Ok(())
-    }
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    {
-        let _ = (menu, hwnd);
-        Ok(())
-    }
+    unsafe { menu.init_for_hwnd(hwnd) }
 }
 
-/// Initialize the menu bar for macOS `NSApplication` (no-op on other platforms).
+/// Initialize the menu bar for macOS `NSApplication`.
+#[cfg(target_os = "macos")]
 pub fn init_menu_for_nsapp(menu: &Menu) {
-    #[cfg(target_os = "macos")]
-    {
-        menu.init_for_nsapp();
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = menu;
-    }
+    menu.init_for_nsapp();
 }
 
 /// Map a `muda` menu bar or tray context menu item ID to a `HostEvent` for Iced.
@@ -470,55 +451,6 @@ pub fn install_host_event_handler(sender: HostEventSender) {
             let _ = sender.send(host_event);
         }
     }));
-}
-
-/// Show a platform-native About dialog (optional fallback for menu `About THK-Chat`).
-pub fn show_about_dialog() {
-    #[cfg(windows)]
-    {
-        use std::ffi::OsStr;
-        use std::os::windows::ffi::OsStrExt;
-
-        let title: Vec<u16> = OsStr::new("About THK-Chat")
-            .encode_wide()
-            .chain(Some(0))
-            .collect();
-        let msg: Vec<u16> = OsStr::new(&format!(
-            "THK-Chat Desktop App\nTeam Communication Client\nVersion {}\n\nPowered by Rust & Iced",
-            crate::app::APP_VERSION
-        ))
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
-
-        unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(
-                std::ptr::null_mut(),
-                msg.as_ptr(),
-                title.as_ptr(),
-                windows_sys::Win32::UI::WindowsAndMessaging::MB_OK
-                    | windows_sys::Win32::UI::WindowsAndMessaging::MB_ICONINFORMATION,
-            );
-        }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        use objc::runtime::Class;
-        use objc::{msg_send, sel, sel_impl};
-        unsafe {
-            if let Some(cls) = Class::get("NSApplication") {
-                let app: *mut objc::runtime::Object = msg_send![cls, sharedApplication];
-                if !app.is_null() {
-                    let nil: *mut objc::runtime::Object = std::ptr::null_mut();
-                    let () = msg_send![app, orderFrontStandardAboutPanel: nil];
-                }
-            }
-        }
-    }
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    {
-        tracing::info!("THK-Chat Desktop App v{}", crate::app::APP_VERSION);
-    }
 }
 
 #[cfg(test)]
