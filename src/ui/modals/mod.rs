@@ -12,6 +12,7 @@
 pub mod contacts;
 pub mod files_manager;
 pub mod folder_editor;
+pub mod member_action;
 pub mod preview_msg;
 pub mod room_settings;
 pub mod schedule_modal;
@@ -86,6 +87,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Option<Element<'a, UiMessage>> {
         } => view_confirm_delete_message(state, *room_id, message_id, snippet, &palette),
         ActiveModal::About => view_about(state, &palette),
         ActiveModal::ShortcutsGuide => shortcuts_guide::view(state, &palette),
+        ActiveModal::MemberAction(modal) => member_action::view(state, modal, &palette),
     };
 
     let dialog = opaque(card);
@@ -403,9 +405,9 @@ fn view_confirm_delete_message<'a>(
             .on_press(UiMessage::CloseModal),
         button(
             row![
-                icons::icon(icons::trash(), 13.5, iced::Color::WHITE),
+                icons::icon(icons::trash(), 14.0, theme::contrast_text_for(palette.danger)),
                 text(s.delete)
-                    .size(12.5)
+                    .size(13)
                     .font(theme::font_semibold())
                     .shaping(text::Shaping::Advanced),
             ]
@@ -615,6 +617,10 @@ mod tests {
         assert!(matches!(handle_escape(&state), Some(UiMessage::CloseModal)));
 
         state.active_modal = ActiveModal::ScheduledList(crate::ui::state::ScheduledListModalState::default());
+        assert!(should_close_on_escape(&state));
+        assert!(matches!(handle_escape(&state), Some(UiMessage::CloseModal)));
+
+        state.active_modal = ActiveModal::MemberAction(crate::ui::state::MemberActionModalState::default());
         assert!(should_close_on_escape(&state));
         assert!(matches!(handle_escape(&state), Some(UiMessage::CloseModal)));
 

@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use iced::widget::image::Handle as ImageHandle;
+use image::AnimationDecoder;
 use tokio::sync::{watch, Mutex as AsyncMutex, Semaphore};
 use tracing::{debug, warn};
 
@@ -38,8 +39,12 @@ pub const MAX_CONCURRENT_DOWNLOADS: usize = 3;
 /// Default maximum size of a single cached media item: 20 MiB.
 pub const DEFAULT_MAX_ITEM_BYTES: usize = 20 * 1024 * 1024;
 
-/// Maximum decoded dimension for user & room avatars (~64 KiB RGBA8 max, sharp at 150-200% DPI).
+/// Legacy maximum decoded dimension for user & room avatars.
 pub const AVATAR_MAX_DECODED_DIMENSION: u32 = 128;
+
+/// Target square pixel dimension for pre-masked circular avatars (2x for 36px timeline avatars
+/// & HiDPI, clean ~3.2x for 22px sidebar avatars — eliminates GPU minification aliasing).
+pub const AVATAR_RENDER_DIM: u32 = 72;
 
 /// Maximum decoded dimension for inline chat thumbnails (crisp previews without blurry upscaling).
 pub const INLINE_THUMB_MAX_DECODED_DIMENSION: u32 = 720;
@@ -50,10 +55,19 @@ pub const FILE_PREVIEW_MAX_DECODED_DIMENSION: u32 = 1280;
 /// Maximum pixel dimension (width or height) kept after decoding into RGBA8 for GPU display.
 pub const MAX_DECODED_IMAGE_DIMENSION: u32 = 1600;
 
+/// Default maximum dimension when decoding animated GIF emoticons/reactions.
+pub const DEFAULT_ANIMATED_GIF_MAX_DIM: u32 = 64;
+
+/// Default maximum frames decoded from a single animated GIF asset.
+pub const DEFAULT_ANIMATED_GIF_MAX_FRAMES: usize = 48;
+
+const DEFAULT_MAX_ANIMATED_CACHE_ENTRIES: usize = 64;
+const DEFAULT_MAX_ANIMATED_CACHE_BYTES: usize = 8 * 1024 * 1024;
+
 /// Rendering purpose used to pick a crisp yet memory-bounded RGBA decode cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MediaPurpose {
-    /// User and group chat avatars (capped at [`AVATAR_MAX_DECODED_DIMENSION`] = 128px).
+    /// User and group chat avatars (circular anti-aliased [`AVATAR_RENDER_DIM`] = 72px).
     Avatar,
     /// Inline chat image previews/thumbnails (capped at [`INLINE_THUMB_MAX_DECODED_DIMENSION`] = 720px).
     InlineThumbnail,
@@ -67,7 +81,7 @@ impl MediaPurpose {
     /// Maximum decoded pixel dimension (longest side) for this purpose.
     pub const fn max_decoded_dimension(self) -> u32 {
         match self {
-            Self::Avatar => AVATAR_MAX_DECODED_DIMENSION,
+            Self::Avatar => AVATAR_RENDER_DIM,
             Self::InlineThumbnail => INLINE_THUMB_MAX_DECODED_DIMENSION,
             Self::FilePreview => FILE_PREVIEW_MAX_DECODED_DIMENSION,
             Self::Original => MAX_DECODED_IMAGE_DIMENSION,
@@ -152,6 +166,20 @@ impl CachedMedia {
         })
     }
 
+    /// Decode image bytes for a specific [`MediaPurpose`] (circular anti-aliased `72x72` for
+    /// [`MediaPurpose::Avatar`], square/aspect-preserving `Lanczos3` for all other purposes)
+    /// while retaining zero raw encoded bytes in RAM.
+    pub fn try_from_image_bytes_for_purpose_handle_only(
+        bytes: &[u8],
+        purpose: MediaPurpose,
+    ) -> Result<Self, String> {
+        let (handle, _w, _h) = decode_for_purpose(bytes, purpose)?;
+        Ok(Self {
+            bytes: Arc::new(Vec::new()),
+            handle,
+        })
+    }
+
     /// Build a [`CachedMedia`] entry, decoding to `Handle::from_rgba` when valid and falling
     /// back to `Handle::from_bytes` only if decoding fails.
     pub fn from_bytes(bytes: Vec<u8>) -> Self {
@@ -208,6 +236,69 @@ impl fmt::Debug for CachedMedia {
             .field("bytes_len", &self.bytes.len())
             .field("handle_id", &self.handle.id())
             .finish()
+    }
+}
+
+/// A single decoded RGBA frame from an animated GIF asset.
+#[derive(Clone)]
+pub struct AnimatedFrame {
+    pub handle: ImageHandle,
+    pub delay_ms: u32,
+}
+
+impl fmt::Debug for AnimatedFrame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AnimatedFrame")
+            .field("handle_id", &self.handle.id())
+            .field("delay_ms", &self.delay_ms)
+            .finish()
+    }
+}
+
+/// Decoded multi-frame animated GIF (e.g., official Chatwork animated emoticons & reactions).
+#[derive(Debug, Clone)]
+pub struct AnimatedMedia {
+    pub frames: Vec<AnimatedFrame>,
+    pub width: u32,
+    pub height: u32,
+    pub total_duration_ms: u32,
+}
+
+impl AnimatedMedia {
+    /// Returns `true` when more than one animation frame was decoded.
+    pub fn is_animated(&self) -> bool {
+        self.frames.len() > 1
+    }
+
+    /// Return the active frame handle at `elapsed_ms`, looping seamlessly across
+    /// `total_duration_ms` (or returning the first frame for static single-frame assets).
+    pub fn frame_at_ms(&self, elapsed_ms: u64) -> Option<&ImageHandle> {
+        if self.frames.is_empty() {
+            return None;
+        }
+        if self.frames.len() == 1 || self.total_duration_ms == 0 {
+            return self.frames.first().map(|f| &f.handle);
+        }
+        let pos = (elapsed_ms % u64::from(self.total_duration_ms)) as u32;
+        let mut acc: u32 = 0;
+        for frame in &self.frames {
+            acc = acc.saturating_add(frame.delay_ms);
+            if pos < acc {
+                return Some(&frame.handle);
+            }
+        }
+        self.frames.last().map(|f| &f.handle)
+    }
+
+    fn memory_footprint_bytes(&self) -> usize {
+        self.frames
+            .iter()
+            .map(|f| match &f.handle {
+                ImageHandle::Rgba { pixels, .. } => pixels.len(),
+                ImageHandle::Bytes(_, bytes) => bytes.len(),
+                ImageHandle::Path(_, _) => 256,
+            })
+            .sum()
     }
 }
 
@@ -294,10 +385,11 @@ impl MemoryLru {
             removed = true;
         }
         let sized_prefix = format!("{key}@d");
+        let avatar_prefix = format!("{key}@avatar");
         let matching_sized: Vec<String> = self
             .entries
             .keys()
-            .filter(|k| k.starts_with(&sized_prefix))
+            .filter(|k| k.starts_with(&sized_prefix) || k.starts_with(&avatar_prefix))
             .cloned()
             .collect();
         for sized_key in matching_sized {
@@ -331,15 +423,105 @@ impl MemoryLru {
     }
 }
 
+struct AnimatedMemoryEntry {
+    media: AnimatedMedia,
+    last_used_seq: u64,
+    size: usize,
+}
+
+struct AnimatedLru {
+    entries: HashMap<String, AnimatedMemoryEntry>,
+    total_bytes: usize,
+    max_bytes: usize,
+    max_entries: usize,
+    clock: u64,
+}
+
+impl AnimatedLru {
+    fn new(max_bytes: usize, max_entries: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            total_bytes: 0,
+            max_bytes,
+            max_entries: max_entries.max(1),
+            clock: 0,
+        }
+    }
+
+    fn next_seq(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn get(&mut self, key: &str) -> Option<AnimatedMedia> {
+        let seq = self.next_seq();
+        let entry = self.entries.get_mut(key)?;
+        entry.last_used_seq = seq;
+        Some(entry.media.clone())
+    }
+
+    fn insert(&mut self, key: String, media: AnimatedMedia) {
+        let size = media.memory_footprint_bytes();
+        if size > self.max_bytes {
+            return;
+        }
+        let seq = self.next_seq();
+        if let Some(prev) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.size);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(size);
+        self.entries.insert(
+            key,
+            AnimatedMemoryEntry {
+                media,
+                last_used_seq: seq,
+                size,
+            },
+        );
+        while self.total_bytes > self.max_bytes || self.entries.len() > self.max_entries {
+            let victim = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used_seq)
+                .map(|(k, _)| k.clone());
+            let Some(victim_key) = victim else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&victim_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.size);
+            }
+        }
+    }
+
+    fn remove(&mut self, key: &str) -> bool {
+        if let Some(prev) = self.entries.remove(key) {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.size);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.total_bytes = 0;
+    }
+}
+
 type InFlightTx = watch::Sender<Option<Result<CachedMedia, String>>>;
 type InFlightMap = HashMap<String, InFlightTx>;
+
+type AnimatedInFlightTx = watch::Sender<Option<Result<AnimatedMedia, String>>>;
+type AnimatedInFlightMap = HashMap<String, AnimatedInFlightTx>;
 
 struct MediaCacheInner {
     config: MediaCacheConfig,
     http_client: reqwest::Client,
     semaphore: Arc<Semaphore>,
     memory: Mutex<MemoryLru>,
+    animated_memory: Mutex<AnimatedLru>,
     in_flight: Arc<Mutex<InFlightMap>>,
+    animated_in_flight: Arc<Mutex<AnimatedInFlightMap>>,
     evict_lock: AsyncMutex<()>,
     approx_disk_bytes: AtomicU64,
     disk_bytes_initialized: AtomicBool,
@@ -396,6 +578,36 @@ impl Drop for InFlightGuard {
     }
 }
 
+struct AnimatedInFlightGuard {
+    key: String,
+    in_flight: Arc<Mutex<AnimatedInFlightMap>>,
+    tx: AnimatedInFlightTx,
+    completed: bool,
+}
+
+impl AnimatedInFlightGuard {
+    fn finish(mut self, result: Result<AnimatedMedia, String>) {
+        self.completed = true;
+        if let Ok(mut guard) = self.in_flight.lock() {
+            guard.remove(&self.key);
+        }
+        let _ = self.tx.send(Some(result));
+    }
+}
+
+impl Drop for AnimatedInFlightGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            if let Ok(mut guard) = self.in_flight.lock() {
+                guard.remove(&self.key);
+            }
+            let _ = self
+                .tx
+                .send(Some(Err("in-flight animated GIF download cancelled".to_string())));
+        }
+    }
+}
+
 impl MediaCache {
     /// Open or create the default media cache at `%APPDATA%\Chatwork\media_cache\`.
     pub fn open_default() -> StorageResult<Self> {
@@ -433,7 +645,12 @@ impl MediaCache {
                 http_client,
                 semaphore: Arc::new(Semaphore::new(permits)),
                 memory: Mutex::new(MemoryLru::new(mem_bytes, mem_entries)),
+                animated_memory: Mutex::new(AnimatedLru::new(
+                    DEFAULT_MAX_ANIMATED_CACHE_BYTES,
+                    DEFAULT_MAX_ANIMATED_CACHE_ENTRIES,
+                )),
                 in_flight: Arc::new(Mutex::new(HashMap::new())),
+                animated_in_flight: Arc::new(Mutex::new(HashMap::new())),
                 evict_lock: AsyncMutex::new(()),
                 approx_disk_bytes: AtomicU64::new(0),
                 disk_bytes_initialized: AtomicBool::new(false),
@@ -491,18 +708,30 @@ impl MediaCache {
     }
 
     /// Fast synchronous memory-LRU lookup using [`MediaPurpose`].
+    ///
+    /// [`MediaPurpose::Avatar`] uses the dedicated circular-masked `@avatar72` key so
+    /// non-avatar purposes never collide with or receive circular masking.
     pub fn get_memory_handle_for_purpose(
         &self,
         key: &str,
         purpose: MediaPurpose,
     ) -> Option<ImageHandle> {
-        self.get_memory_handle_sized(key, purpose.max_decoded_dimension())
+        let mem_key = purpose_memory_key(key, purpose);
+        self.get_memory(&mem_key).map(|m| m.handle)
     }
 
-    /// Clear the in-memory LRU cache without touching persisted files on disk.
+    /// Fast synchronous memory-LRU lookup for a decoded multi-frame animated GIF.
+    pub fn get_memory_animated_gif(&self, url: &str) -> Option<AnimatedMedia> {
+        self.inner.animated_memory.lock().ok()?.get(url)
+    }
+
+    /// Clear the in-memory LRU caches without touching persisted files on disk.
     pub fn trim_memory(&self) {
         if let Ok(mut mem) = self.inner.memory.lock() {
             mem.clear();
+        }
+        if let Ok(mut anim) = self.inner.animated_memory.lock() {
+            anim.clear();
         }
     }
 
@@ -766,18 +995,36 @@ impl MediaCache {
             .handle)
     }
 
-    /// Fetch media by URL using the cache's default `reqwest::Client` and a [`MediaPurpose`] decode cap.
+    /// Fetch media by URL using the cache's default `reqwest::Client` and a [`MediaPurpose`].
+    ///
+    /// [`MediaPurpose::Avatar`] decodes into a smooth anti-aliased `72x72` circular RGBA
+    /// handle cached under `"{url}@avatar72"`; other purposes decode square/aspect-preserving
+    /// handles under `"{url}@d{max_dim}"`.
     pub async fn get_or_fetch_handle_for_purpose(
         &self,
         url: &str,
         purpose: MediaPurpose,
     ) -> StorageResult<ImageHandle> {
-        self.get_or_fetch_handle_sized(url, purpose.max_decoded_dimension())
-            .await
+        self.get_or_fetch_handle_for_purpose_with_client(
+            url,
+            url,
+            &self.inner.http_client,
+            purpose,
+        )
+        .await
+    }
+
+    /// Alias of [`Self::get_or_fetch_handle_for_purpose`] for concise call sites.
+    pub async fn get_or_fetch_for_purpose(
+        &self,
+        url: &str,
+        purpose: MediaPurpose,
+    ) -> StorageResult<ImageHandle> {
+        self.get_or_fetch_handle_for_purpose(url, purpose).await
     }
 
     /// Fetch media under a custom cache `key` from `url` using a caller-provided `reqwest::Client`
-    /// and a [`MediaPurpose`] decode cap.
+    /// and a [`MediaPurpose`].
     pub async fn get_or_fetch_handle_for_purpose_with_client(
         &self,
         key: &str,
@@ -785,13 +1032,398 @@ impl MediaCache {
         http_client: &reqwest::Client,
         purpose: MediaPurpose,
     ) -> StorageResult<ImageHandle> {
-        self.get_or_fetch_handle_sized_with_client(
-            key,
-            url,
-            http_client,
-            purpose.max_decoded_dimension(),
-        )
+        if purpose != MediaPurpose::Avatar {
+            return self
+                .get_or_fetch_handle_sized_with_client(
+                    key,
+                    url,
+                    http_client,
+                    purpose.max_decoded_dimension(),
+                )
+                .await;
+        }
+
+        if key.trim().is_empty() || url.trim().is_empty() {
+            return Err(StorageError::InvalidInput(
+                "media key and url must be non-empty".to_string(),
+            ));
+        }
+
+        let mem_key = purpose_memory_key(key, purpose);
+
+        if let Some(hit) = self.get_memory(&mem_key) {
+            return Ok(hit.handle);
+        }
+
+        if let Some(hit) = self
+            .get_cached_purpose_media(key, &mem_key, purpose)
+            .await?
+        {
+            return Ok(hit.handle);
+        }
+
+        // Singleflight deduplication keyed by `"{key}@avatar72"`.
+        let maybe_follower = {
+            let mut map = self
+                .inner
+                .in_flight
+                .lock()
+                .map_err(|_| StorageError::Cancelled("in_flight lock poisoned".to_string()))?;
+            if let Some(existing_tx) = map.get(&mem_key) {
+                Err(existing_tx.subscribe())
+            } else {
+                let (tx, _rx) = watch::channel(None);
+                map.insert(mem_key.clone(), tx.clone());
+                Ok(InFlightGuard {
+                    key: mem_key.clone(),
+                    in_flight: Arc::clone(&self.inner.in_flight),
+                    tx,
+                    completed: false,
+                })
+            }
+        };
+
+        match maybe_follower {
+            Err(mut rx) => loop {
+                if let Some(result) = rx.borrow().clone() {
+                    return result.map(|m| m.handle).map_err(StorageError::Http);
+                }
+                if rx.changed().await.is_err() {
+                    if let Some(hit) = self.get_memory(&mem_key) {
+                        return Ok(hit.handle);
+                    }
+                    if let Some(hit) = self
+                        .get_cached_purpose_media(key, &mem_key, purpose)
+                        .await?
+                    {
+                        return Ok(hit.handle);
+                    }
+                    return Err(StorageError::Cancelled(
+                        "in-flight avatar media leader dropped".to_string(),
+                    ));
+                }
+            },
+            Ok(guard) => {
+                if let Some(hit) = self.get_memory(&mem_key) {
+                    guard.finish(Ok(hit.clone()));
+                    return Ok(hit.handle);
+                }
+                if let Some(hit) = self
+                    .get_cached_purpose_media(key, &mem_key, purpose)
+                    .await?
+                {
+                    guard.finish(Ok(hit.clone()));
+                    return Ok(hit.handle);
+                }
+
+                match self
+                    .download_and_store_purpose_handle_only(
+                        key,
+                        &mem_key,
+                        url,
+                        http_client,
+                        purpose,
+                    )
+                    .await
+                {
+                    Ok(media) => {
+                        guard.finish(Ok(media.clone()));
+                        Ok(media.handle)
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        guard.finish(Err(msg));
+                        Err(err)
+                    }
+                }
+            }
+        }
+    }
+
+    async fn get_cached_purpose_media(
+        &self,
+        disk_key: &str,
+        mem_key: &str,
+        purpose: MediaPurpose,
+    ) -> StorageResult<Option<CachedMedia>> {
+        if let Some(hit) = self.get_memory(mem_key) {
+            return Ok(Some(hit));
+        }
+        let path = self.disk_path_for_key(disk_key);
+        let bytes = match tokio::fs::read(&path).await {
+            Ok(b) => b,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let disk_len = bytes.len() as u64;
+        let decoded = tokio::task::spawn_blocking(move || {
+            CachedMedia::try_from_image_bytes_for_purpose_handle_only(&bytes, purpose)
+        })
         .await
+        .map_err(|err| StorageError::Cancelled(err.to_string()))?;
+
+        let media = match decoded {
+            Ok(m) => m,
+            Err(err) => {
+                warn!(
+                    key = disk_key,
+                    path = %path.display(),
+                    error = %err,
+                    "Purging corrupt or non-image file from media disk cache"
+                );
+                let _ = tokio::fs::remove_file(&path).await;
+                self.subtract_approx_disk_bytes(disk_len);
+                return Ok(None);
+            }
+        };
+
+        let touch_path = path.clone();
+        let _ = tokio::task::spawn_blocking(move || touch_file_mtime(&touch_path)).await;
+        self.insert_memory(mem_key, media.clone());
+        Ok(Some(media))
+    }
+
+    async fn download_and_store_purpose_handle_only(
+        &self,
+        disk_key: &str,
+        mem_key: &str,
+        url: &str,
+        client: &reqwest::Client,
+        purpose: MediaPurpose,
+    ) -> StorageResult<CachedMedia> {
+        let _permit = self
+            .inner
+            .semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| StorageError::Cancelled("download semaphore closed".to_string()))?;
+
+        let (buf, content_type) = self.download_raw_image_bytes(disk_key, url, client).await?;
+        let raw_len = buf.len();
+
+        let decoded = tokio::task::spawn_blocking(move || {
+            let media = CachedMedia::try_from_image_bytes_for_purpose_handle_only(&buf, purpose)?;
+            Ok::<(Vec<u8>, CachedMedia), String>((buf, media))
+        })
+        .await
+        .map_err(|err| StorageError::Cancelled(err.to_string()))?;
+
+        let (raw_bytes, media) = match decoded {
+            Ok(pair) => pair,
+            Err(reason) => {
+                warn!(
+                    key = disk_key,
+                    url = url,
+                    content_type = ?content_type,
+                    reason = %reason,
+                    "Failed to decode downloaded avatar asset; refusing to cache corrupt payload"
+                );
+                return Err(StorageError::Http(format!("{reason} ({url})")));
+            }
+        };
+
+        self.persist_raw_to_disk(disk_key, &raw_bytes).await?;
+        drop(raw_bytes);
+        self.insert_memory(mem_key, media.clone());
+
+        debug!(
+            key = disk_key,
+            mem_key = mem_key,
+            raw_bytes = raw_len,
+            dimensions = ?media.dimensions(),
+            "Decoded circular avatar handle and persisted original to disk"
+        );
+        Ok(media)
+    }
+
+    /// Fetch or decode a multi-frame animated GIF (such as official Chatwork `emo_*.gif`
+    /// emoticons and reactions from `https://assets.chatwork.com/images/emoticon2x/`).
+    ///
+    /// Persists the raw `.gif` permanently on disk under `safe_cache_filename(url)` and
+    /// caches decoded RGBA frames (`max_dim = 64, max_frames = 48`) in RAM with singleflight
+    /// deduplication.
+    pub async fn get_or_fetch_animated_gif(
+        &self,
+        url: &str,
+        client: &reqwest::Client,
+    ) -> StorageResult<AnimatedMedia> {
+        if url.trim().is_empty() {
+            return Err(StorageError::InvalidInput(
+                "animated GIF url must be non-empty".to_string(),
+            ));
+        }
+
+        if let Some(hit) = self.get_memory_animated_gif(url) {
+            return Ok(hit);
+        }
+
+        if let Some(hit) = self.get_cached_animated_gif(url).await? {
+            return Ok(hit);
+        }
+
+        let maybe_follower = {
+            let mut map = self
+                .inner
+                .animated_in_flight
+                .lock()
+                .map_err(|_| StorageError::Cancelled("animated_in_flight lock poisoned".to_string()))?;
+            if let Some(existing_tx) = map.get(url) {
+                Err(existing_tx.subscribe())
+            } else {
+                let (tx, _rx) = watch::channel(None);
+                map.insert(url.to_string(), tx.clone());
+                Ok(AnimatedInFlightGuard {
+                    key: url.to_string(),
+                    in_flight: Arc::clone(&self.inner.animated_in_flight),
+                    tx,
+                    completed: false,
+                })
+            }
+        };
+
+        match maybe_follower {
+            Err(mut rx) => loop {
+                if let Some(result) = rx.borrow().clone() {
+                    return result.map_err(StorageError::Http);
+                }
+                if rx.changed().await.is_err() {
+                    if let Some(hit) = self.get_memory_animated_gif(url) {
+                        return Ok(hit);
+                    }
+                    if let Some(hit) = self.get_cached_animated_gif(url).await? {
+                        return Ok(hit);
+                    }
+                    return Err(StorageError::Cancelled(
+                        "in-flight animated GIF leader dropped".to_string(),
+                    ));
+                }
+            },
+            Ok(guard) => {
+                if let Some(hit) = self.get_memory_animated_gif(url) {
+                    guard.finish(Ok(hit.clone()));
+                    return Ok(hit);
+                }
+                if let Some(hit) = self.get_cached_animated_gif(url).await? {
+                    guard.finish(Ok(hit.clone()));
+                    return Ok(hit);
+                }
+
+                match self.download_and_store_animated_gif(url, client).await {
+                    Ok(anim) => {
+                        guard.finish(Ok(anim.clone()));
+                        Ok(anim)
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        guard.finish(Err(msg));
+                        Err(err)
+                    }
+                }
+            }
+        }
+    }
+
+    async fn get_cached_animated_gif(&self, url: &str) -> StorageResult<Option<AnimatedMedia>> {
+        if let Some(hit) = self.get_memory_animated_gif(url) {
+            return Ok(Some(hit));
+        }
+        let path = self.disk_path_for_key(url);
+        let bytes = match tokio::fs::read(&path).await {
+            Ok(b) => b,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let disk_len = bytes.len() as u64;
+        let decoded = tokio::task::spawn_blocking(move || {
+            decode_animated_gif_frames(
+                &bytes,
+                DEFAULT_ANIMATED_GIF_MAX_DIM,
+                DEFAULT_ANIMATED_GIF_MAX_FRAMES,
+            )
+        })
+        .await
+        .map_err(|err| StorageError::Cancelled(err.to_string()))?;
+
+        let anim = match decoded {
+            Ok(a) => a,
+            Err(err) => {
+                warn!(
+                    url = url,
+                    path = %path.display(),
+                    error = %err,
+                    "Purging corrupt animated GIF file from media disk cache"
+                );
+                let _ = tokio::fs::remove_file(&path).await;
+                self.subtract_approx_disk_bytes(disk_len);
+                return Ok(None);
+            }
+        };
+
+        let touch_path = path.clone();
+        let _ = tokio::task::spawn_blocking(move || touch_file_mtime(&touch_path)).await;
+        self.insert_animated_memory(url, anim.clone());
+        Ok(Some(anim))
+    }
+
+    async fn download_and_store_animated_gif(
+        &self,
+        url: &str,
+        client: &reqwest::Client,
+    ) -> StorageResult<AnimatedMedia> {
+        let _permit = self
+            .inner
+            .semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| StorageError::Cancelled("download semaphore closed".to_string()))?;
+
+        let (buf, content_type) = self.download_raw_image_bytes(url, url, client).await?;
+        let raw_len = buf.len();
+
+        let decoded = tokio::task::spawn_blocking(move || {
+            let anim = decode_animated_gif_frames(
+                &buf,
+                DEFAULT_ANIMATED_GIF_MAX_DIM,
+                DEFAULT_ANIMATED_GIF_MAX_FRAMES,
+            )?;
+            Ok::<(Vec<u8>, AnimatedMedia), String>((buf, anim))
+        })
+        .await
+        .map_err(|err| StorageError::Cancelled(err.to_string()))?;
+
+        let (raw_bytes, anim) = match decoded {
+            Ok(pair) => pair,
+            Err(reason) => {
+                warn!(
+                    url = url,
+                    content_type = ?content_type,
+                    reason = %reason,
+                    "Failed to decode downloaded animated GIF; refusing to cache corrupt payload"
+                );
+                return Err(StorageError::Http(format!("{reason} ({url})")));
+            }
+        };
+
+        self.persist_raw_to_disk(url, &raw_bytes).await?;
+        drop(raw_bytes);
+        self.insert_animated_memory(url, anim.clone());
+
+        debug!(
+            url = url,
+            raw_bytes = raw_len,
+            frames = anim.frames.len(),
+            duration_ms = anim.total_duration_ms,
+            "Decoded animated GIF frames and persisted original to disk"
+        );
+        Ok(anim)
+    }
+
+    fn insert_animated_memory(&self, url: &str, anim: AnimatedMedia) {
+        if let Ok(mut mem) = self.inner.animated_memory.lock() {
+            mem.insert(url.to_string(), anim);
+        }
     }
 
     /// Fetch media by URL using the cache's default `reqwest::Client`, storing the original
@@ -1119,6 +1751,9 @@ impl MediaCache {
         if let Ok(mut mem) = self.inner.memory.lock() {
             removed |= mem.remove(key);
         }
+        if let Ok(mut anim) = self.inner.animated_memory.lock() {
+            removed |= anim.remove(key);
+        }
         let path = self.disk_path_for_key(key);
         match tokio::fs::metadata(&path).await {
             Ok(meta) => {
@@ -1145,6 +1780,9 @@ impl MediaCache {
     pub async fn clear(&self) -> StorageResult<()> {
         if let Ok(mut mem) = self.inner.memory.lock() {
             mem.clear();
+        }
+        if let Ok(mut anim) = self.inner.animated_memory.lock() {
+            anim.clear();
         }
         let _guard = self.inner.evict_lock.lock().await;
         let dir = self.inner.config.cache_dir.clone();
@@ -1367,9 +2005,16 @@ fn sized_memory_key(key: &str, max_dim: u32) -> String {
     format!("{key}@d{}", max_dim.max(1))
 }
 
+fn purpose_memory_key(key: &str, purpose: MediaPurpose) -> String {
+    match purpose {
+        MediaPurpose::Avatar => format!("{key}@avatar{}", AVATAR_RENDER_DIM),
+        other => sized_memory_key(key, other.max_decoded_dimension()),
+    }
+}
+
 /// Decode encoded raster image bytes (PNG, JPEG, WebP, GIF, BMP, ICO) via `image::load_from_memory`,
-/// downscaling images exceeding `max_dim` on their longest side, and build an
-/// `iced::widget::image::Handle::from_rgba`.
+/// downscaling images exceeding `max_dim` on their longest side using anti-aliased `Lanczos3`,
+/// and build an `iced::widget::image::Handle::from_rgba`.
 pub fn decode_image_to_rgba_handle_with_max_dim(
     bytes: &[u8],
     max_dim: u32,
@@ -1386,7 +2031,7 @@ pub fn decode_image_to_rgba_handle_with_max_dim(
     }
 
     if w > max_dim || h > max_dim {
-        img = img.resize(max_dim, max_dim, image::imageops::FilterType::CatmullRom);
+        img = img.resize(max_dim, max_dim, image::imageops::FilterType::Lanczos3);
     }
 
     let rgba = img.to_rgba8();
@@ -1397,6 +2042,178 @@ pub fn decode_image_to_rgba_handle_with_max_dim(
 
     let handle = ImageHandle::from_rgba(rw, rh, rgba.into_raw());
     Ok((handle, rw, rh))
+}
+
+/// Decode an avatar image into a silk-smooth anti-aliased circular `target_dim × target_dim`
+/// RGBA8 handle:
+/// - Center-crops non-square inputs to a square (`crop_imm`)
+/// - Resizes with `FilterType::Lanczos3` to exact `target_dim × target_dim`
+/// - Applies a subpixel analytical smoothstep circular alpha mask (`edge = 0.85` px) and
+///   zeroes RGB on fully transparent pixels (`alpha == 0`) to prevent dark bilinear fringes.
+pub fn decode_circular_avatar_to_rgba_handle(
+    bytes: &[u8],
+    target_dim: u32,
+) -> Result<(ImageHandle, u32, u32), String> {
+    validate_image_payload(bytes, None)?;
+
+    let dim = target_dim.max(1);
+    let img = image::load_from_memory(bytes)
+        .map_err(|err| format!("avatar image decode failed: {err}"))?;
+
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 {
+        return Err("decoded avatar image has zero dimension".to_string());
+    }
+
+    let square = if w != h {
+        let side = w.min(h);
+        let x0 = (w - side) / 2;
+        let y0 = (h - side) / 2;
+        img.crop_imm(x0, y0, side, side)
+    } else {
+        img
+    };
+
+    let mut rgba = if square.width() != dim || square.height() != dim {
+        square
+            .resize_exact(dim, dim, image::imageops::FilterType::Lanczos3)
+            .to_rgba8()
+    } else {
+        square.to_rgba8()
+    };
+
+    let cx = (dim as f32 - 1.0) * 0.5;
+    let cy = cx;
+    let radius = (dim as f32 * 0.5 - 0.5).max(0.5);
+    let edge = 0.85_f32;
+    let inner_r = radius - edge;
+    let outer_r = radius + edge;
+    let band = 2.0 * edge;
+
+    for y in 0..dim {
+        let dy = y as f32 - cy;
+        for x in 0..dim {
+            let dx = x as f32 - cx;
+            let dist = dx.hypot(dy);
+            let coverage = if dist <= inner_r {
+                1.0_f32
+            } else if dist >= outer_r {
+                0.0_f32
+            } else {
+                let t = ((dist - inner_r) / band).clamp(0.0, 1.0);
+                1.0_f32 - (t * t * (3.0_f32 - 2.0_f32 * t))
+            };
+            let px = rgba.get_pixel_mut(x, y);
+            let new_alpha = ((px[3] as f32) * coverage).round().clamp(0.0, 255.0) as u8;
+            px[3] = new_alpha;
+            if new_alpha == 0 {
+                px[0] = 0;
+                px[1] = 0;
+                px[2] = 0;
+            }
+        }
+    }
+
+    let handle = ImageHandle::from_rgba(dim, dim, rgba.into_raw());
+    Ok((handle, dim, dim))
+}
+
+/// Decode encoded image bytes according to [`MediaPurpose`]:
+/// - [`MediaPurpose::Avatar`] -> smooth circular [`AVATAR_RENDER_DIM`] (`72x72`)
+/// - Other purposes -> aspect-preserving square/rectangular `Lanczos3` up to `purpose.max_decoded_dimension()`
+pub fn decode_for_purpose(
+    bytes: &[u8],
+    purpose: MediaPurpose,
+) -> Result<(ImageHandle, u32, u32), String> {
+    match purpose {
+        MediaPurpose::Avatar => decode_circular_avatar_to_rgba_handle(bytes, AVATAR_RENDER_DIM),
+        other => decode_image_to_rgba_handle_with_max_dim(bytes, other.max_decoded_dimension()),
+    }
+}
+
+/// Decode a multi-frame animated GIF (such as Chatwork's `emo_*.gif` assets) into RGBA
+/// frames with browser-compatible delays (`< 20ms` clamped to `100ms`, capped at `2000ms`),
+/// resizing frames with `FilterType::Lanczos3` only when exceeding `max_dim`.
+///
+/// Falls back cleanly to a 1-frame [`AnimatedMedia`] via [`decode_image_to_rgba_handle_with_max_dim`]
+/// if the input is a static non-GIF image or yields 0 GIF frames.
+pub fn decode_animated_gif_frames(
+    bytes: &[u8],
+    max_dim: u32,
+    max_frames: usize,
+) -> Result<AnimatedMedia, String> {
+    validate_image_payload(bytes, None)?;
+
+    let max_dim = max_dim.max(1);
+    let max_frames = max_frames.max(1);
+
+    if let Ok(decoder) = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes)) {
+        let mut frames = Vec::new();
+        let mut out_w: u32 = 0;
+        let mut out_h: u32 = 0;
+        let mut total_duration_ms: u32 = 0;
+
+        for frame_res in decoder.into_frames().take(max_frames) {
+            let frame = match frame_res {
+                Ok(f) => f,
+                Err(_) if !frames.is_empty() => break,
+                Err(_) => {
+                    frames.clear();
+                    break;
+                }
+            };
+
+            let (num, denom) = frame.delay().numer_denom_ms();
+            let raw_ms = if denom == 0 { 100 } else { num / denom };
+            let delay_ms = if raw_ms < 20 { 100 } else { raw_ms.min(2000) };
+
+            let buf = frame.into_buffer();
+            if buf.width() == 0 || buf.height() == 0 {
+                continue;
+            }
+            let rgba = if buf.width() > max_dim || buf.height() > max_dim {
+                image::DynamicImage::ImageRgba8(buf)
+                    .resize(max_dim, max_dim, image::imageops::FilterType::Lanczos3)
+                    .to_rgba8()
+            } else {
+                buf
+            };
+
+            let (fw, fh) = rgba.dimensions();
+            if fw == 0 || fh == 0 {
+                continue;
+            }
+            if out_w == 0 {
+                out_w = fw;
+                out_h = fh;
+            }
+            total_duration_ms = total_duration_ms.saturating_add(delay_ms);
+            frames.push(AnimatedFrame {
+                handle: ImageHandle::from_rgba(fw, fh, rgba.into_raw()),
+                delay_ms,
+            });
+        }
+
+        if !frames.is_empty() {
+            return Ok(AnimatedMedia {
+                frames,
+                width: out_w,
+                height: out_h,
+                total_duration_ms: total_duration_ms.max(100),
+            });
+        }
+    }
+
+    let (handle, w, h) = decode_image_to_rgba_handle_with_max_dim(bytes, max_dim)?;
+    Ok(AnimatedMedia {
+        frames: vec![AnimatedFrame {
+            handle,
+            delay_ms: 100,
+        }],
+        width: w,
+        height: h,
+        total_duration_ms: 100,
+    })
 }
 
 /// Decode encoded raster image bytes (PNG, JPEG, WebP, GIF, BMP, ICO) via `image::load_from_memory`,
@@ -2443,7 +3260,9 @@ mod tests {
         let cache = MediaCache::open_in_dir(&dir).unwrap();
         let client = reqwest::Client::new();
 
-        // 3) Verify 64x64 preset PNG is NOT clipped/upscaled and preserves exact alpha channels.
+        // 3) Verify MediaPurpose::Avatar routes all /icon/*.png presets to crisp 72x72 circular RGBA
+        //    with transparent corners, opaque centers, and preserved internal alpha.
+        assert_eq!(MediaPurpose::Avatar.max_decoded_dimension(), AVATAR_RENDER_DIM);
         let group_key = "https://appdata.chatwork.com/icon/ico_group.png";
         let group_handle = cache
             .get_or_fetch_handle_for_purpose_with_client(
@@ -2461,19 +3280,16 @@ mod tests {
                 pixels,
                 ..
             } => {
-                assert_eq!((*width, *height), (64, 64));
-                assert_eq!(pixels.len(), 64 * 64 * 4);
-                // Corner (0, 0) stays fully transparent
-                assert_eq!(pixels[3], 0, "transparent corner alpha corrupted");
-                // Semi-transparent ring at (20, 20) preserves exact alpha 128
-                let ring_idx = (20 * 64 + 20) * 4;
-                assert_eq!(pixels[ring_idx + 3], 128, "semi-transparent alpha corrupted");
-                // Center (32, 32) stays fully opaque
-                let center_idx = (32 * 64 + 32) * 4;
+                assert_eq!((*width, *height), (AVATAR_RENDER_DIM, AVATAR_RENDER_DIM));
+                assert_eq!(pixels.len(), (AVATAR_RENDER_DIM * AVATAR_RENDER_DIM * 4) as usize);
+                // Corner (0, 0) stays fully transparent & zero-RGB
+                assert_eq!(&pixels[0..4], &[0, 0, 0, 0], "corner must be transparent");
+                // Center (36, 36) stays fully opaque
+                let center_idx = ((36 * AVATAR_RENDER_DIM + 36) * 4) as usize;
                 assert_eq!(
-                    &pixels[center_idx..center_idx + 4],
-                    &[20, 140, 220, 255],
-                    "opaque center pixel corrupted"
+                    pixels[center_idx + 3],
+                    255,
+                    "opaque center alpha must stay 255"
                 );
             }
             other => panic!("expected Handle::Rgba, got {:?}", other.id()),
@@ -2487,87 +3303,48 @@ mod tests {
             group_handle.id()
         );
 
-        // 4) Verify 128x128 & 48x48 preset PNGs decode without clipping or exceeding 128px.
-        let study_handle = cache
-            .get_or_fetch_handle_for_purpose_with_client(
+        // 4) Verify 128x128, 48x48, and oversized 256x256 preset PNGs normalize cleanly to 72x72 circular RGBA.
+        for (canonical, path) in [
+            (
                 "https://appdata.chatwork.com/icon/ico_study.png",
-                &format!("http://{addr}/icon/ico_study.png"),
-                &client,
-                MediaPurpose::Avatar,
-            )
-            .await
-            .expect("decode ico_study.png");
-        match &study_handle {
-            ImageHandle::Rgba {
-                width,
-                height,
-                pixels,
-                ..
-            } => {
-                assert_eq!((*width, *height), (128, 128));
-                assert_eq!(pixels[3], 0);
-                let center_idx = (64 * 128 + 64) * 4;
-                assert_eq!(pixels[center_idx + 3], 255);
-            }
-            other => panic!("expected Handle::Rgba, got {:?}", other.id()),
-        }
-
-        let beer_handle = cache
-            .get_or_fetch_handle_for_purpose_with_client(
+                "/icon/ico_study.png",
+            ),
+            (
                 "https://appdata.chatwork.com/icon/ico_beer.png",
-                &format!("http://{addr}/icon/ico_beer.png"),
-                &client,
-                MediaPurpose::Avatar,
-            )
-            .await
-            .expect("decode ico_beer.png");
-        match &beer_handle {
-            ImageHandle::Rgba {
-                width,
-                height,
-                pixels,
-                ..
-            } => {
-                assert_eq!((*width, *height), (48, 48));
-                assert_eq!(pixels[3], 0);
-                let center_idx = (24 * 48 + 24) * 4;
-                assert_eq!(pixels[center_idx + 3], 255);
-            }
-            other => panic!("expected Handle::Rgba, got {:?}", other.id()),
-        }
-
-        // 5) Verify oversized 256x256 transparent PNG is capped at 128px without corrupting alpha.
-        let heart_handle = cache
-            .get_or_fetch_handle_for_purpose_with_client(
+                "/icon/ico_beer.png",
+            ),
+            (
                 "https://appdata.chatwork.com/icon/ico_heart.png",
-                &format!("http://{addr}/icon/ico_heart.png"),
-                &client,
-                MediaPurpose::Avatar,
-            )
-            .await
-            .expect("decode oversized ico_heart.png");
-        match &heart_handle {
-            ImageHandle::Rgba {
-                width,
-                height,
-                pixels,
-                ..
-            } => {
-                assert_eq!((*width, *height), (128, 128));
-                assert!(*width <= AVATAR_MAX_DECODED_DIMENSION);
-                assert!(*height <= AVATAR_MAX_DECODED_DIMENSION);
-                assert_eq!(pixels[3], 0, "downscaled PNG corner alpha must stay 0");
-                let center_idx = (64 * 128 + 64) * 4;
-                assert_eq!(
-                    pixels[center_idx + 3],
-                    255,
-                    "downscaled PNG center alpha must stay 255"
-                );
+                "/icon/ico_heart.png",
+            ),
+        ] {
+            let handle = cache
+                .get_or_fetch_handle_for_purpose_with_client(
+                    canonical,
+                    &format!("http://{addr}{path}"),
+                    &client,
+                    MediaPurpose::Avatar,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("decode {path}: {e}"));
+            match &handle {
+                ImageHandle::Rgba {
+                    width,
+                    height,
+                    pixels,
+                    ..
+                } => {
+                    assert_eq!((*width, *height), (AVATAR_RENDER_DIM, AVATAR_RENDER_DIM));
+                    assert_eq!(pixels[3], 0, "{path} corner alpha must be 0");
+                    let center_idx = ((36 * AVATAR_RENDER_DIM + 36) * 4) as usize;
+                    assert_eq!(pixels[center_idx + 3], 255, "{path} center alpha must be 255");
+                }
+                other => panic!("expected Handle::Rgba for {path}, got {:?}", other.id()),
             }
-            other => panic!("expected Handle::Rgba, got {:?}", other.id()),
         }
 
-        // 6) Verify custom /icon/RAXj5eWEMr.rsz.jpg caches & downscales cleanly <= 128px.
+        // 5) Verify custom /icon/RAXj5eWEMr.rsz.jpg caches as circular 72x72 for Avatar AND remains
+        //    unmasked square 256x256 when fetched under InlineThumbnail (distinct memory keys!).
         let custom_key = "https://appdata.chatwork.com/icon/RAXj5eWEMr.rsz.jpg";
         let custom_handle = cache
             .get_or_fetch_handle_for_purpose_with_client(
@@ -2577,7 +3354,7 @@ mod tests {
                 MediaPurpose::Avatar,
             )
             .await
-            .expect("decode custom .rsz.jpg");
+            .expect("decode custom .rsz.jpg avatar");
         match &custom_handle {
             ImageHandle::Rgba {
                 width,
@@ -2585,16 +3362,42 @@ mod tests {
                 pixels,
                 ..
             } => {
-                assert_eq!((*width, *height), (128, 128));
-                assert_eq!(pixels.len(), 128 * 128 * 4);
-                assert_eq!(pixels[3], 255);
+                assert_eq!((*width, *height), (AVATAR_RENDER_DIM, AVATAR_RENDER_DIM));
+                assert_eq!(pixels[3], 0, "avatar corners must be circular-masked to 0");
+                let center_idx = ((36 * AVATAR_RENDER_DIM + 36) * 4) as usize;
+                assert_eq!(pixels[center_idx + 3], 255);
             }
             other => panic!("expected Handle::Rgba, got {:?}", other.id()),
         }
         assert!(cache.has_on_disk(custom_key));
         assert_eq!(total_hits.load(Ordering::SeqCst), 5);
 
-        // 7) Reloading from disk after trim_memory() incurs 0 extra HTTP requests and preserves alpha.
+        // InlineThumbnail reuses disk file (0 extra HTTP hits) and MUST NOT apply circular masking.
+        let square_thumb = cache
+            .get_or_fetch_handle_for_purpose_with_client(
+                custom_key,
+                &format!("http://{addr}/icon/RAXj5eWEMr.rsz.jpg"),
+                &client,
+                MediaPurpose::InlineThumbnail,
+            )
+            .await
+            .expect("decode custom .rsz.jpg as square thumbnail");
+        assert_eq!(total_hits.load(Ordering::SeqCst), 5);
+        assert_ne!(square_thumb.id(), custom_handle.id());
+        match &square_thumb {
+            ImageHandle::Rgba {
+                width,
+                height,
+                pixels,
+                ..
+            } => {
+                assert_eq!((*width, *height), (256, 256));
+                assert_eq!(pixels[3], 255, "InlineThumbnail corners must NOT be circular-masked");
+            }
+            other => panic!("expected Handle::Rgba, got {:?}", other.id()),
+        }
+
+        // 6) Reloading from disk after trim_memory() incurs 0 extra HTTP requests and preserves circular alpha.
         cache.trim_memory();
         let reloaded = cache
             .get_or_fetch_handle_for_purpose_with_client(
@@ -2613,11 +3416,212 @@ mod tests {
                 pixels,
                 ..
             } => {
-                assert_eq!((*width, *height), (64, 64));
+                assert_eq!((*width, *height), (AVATAR_RENDER_DIM, AVATAR_RENDER_DIM));
                 assert_eq!(pixels[3], 0);
             }
             other => panic!("expected Handle::Rgba, got {:?}", other.id()),
         }
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = server_thread.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn circular_avatar_decode_produces_72x72_smooth_antialiased_circle() {
+        // Non-square opaque image (160x100) tests center-crop + Lanczos3 + smoothstep circular mask.
+        let png = encode_test_png(160, 100, [40, 150, 230, 255]);
+        let (handle, w, h) =
+            decode_circular_avatar_to_rgba_handle(&png, AVATAR_RENDER_DIM)
+                .expect("decode circular avatar");
+        assert_eq!((w, h), (72, 72));
+
+        match &handle {
+            ImageHandle::Rgba {
+                width,
+                height,
+                pixels,
+                ..
+            } => {
+                assert_eq!((*width, *height), (72, 72));
+                assert_eq!(pixels.len(), 72 * 72 * 4);
+
+                // All 4 corners must have alpha == 0 and zeroed RGB to prevent dark bilinear fringes.
+                for (x, y) in [(0u32, 0u32), (71, 0), (0, 71), (71, 71)] {
+                    let idx = ((y * 72 + x) * 4) as usize;
+                    assert_eq!(
+                        &pixels[idx..idx + 4],
+                        &[0, 0, 0, 0],
+                        "corner ({x}, {y}) must be fully transparent with zeroed RGB"
+                    );
+                }
+
+                // Center pixel must remain fully opaque.
+                let center_idx = ((36 * 72 + 36) * 4) as usize;
+                assert_eq!(pixels[center_idx + 3], 255, "center alpha must be 255");
+
+                // Circle perimeter must contain smooth anti-aliased partial-alpha pixels (0 < alpha < 255).
+                let partial_alpha_count = (0..72 * 72)
+                    .filter(|&i| {
+                        let a = pixels[i * 4 + 3];
+                        a > 0 && a < 255
+                    })
+                    .count();
+                assert!(
+                    partial_alpha_count >= 100,
+                    "expected smooth anti-aliased boundary pixels (0 < alpha < 255), found {partial_alpha_count}"
+                );
+            }
+            other => panic!("expected Handle::Rgba, got {:?}", other.id()),
+        }
+    }
+
+    fn encode_test_animated_gif() -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut buf);
+            encoder
+                .set_repeat(image::codecs::gif::Repeat::Infinite)
+                .expect("set GIF repeat");
+            let specs: [([u8; 4], u32); 3] = [
+                ([220, 40, 40, 255], 100),
+                ([40, 200, 60, 255], 150),
+                ([40, 100, 230, 255], 200),
+            ];
+            for (rgba, delay_ms) in specs {
+                let img = image::RgbaImage::from_pixel(40, 40, image::Rgba(rgba));
+                let frame = image::Frame::from_parts(
+                    img,
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(delay_ms, 1),
+                );
+                encoder.encode_frame(frame).expect("encode GIF frame");
+            }
+        }
+        buf
+    }
+
+    #[tokio::test]
+    async fn animated_gif_decoder_decodes_multiframe_gif_and_cycles_frames_accurately() {
+        let gif_bytes = encode_test_animated_gif();
+        let anim = decode_animated_gif_frames(&gif_bytes, 64, 48).expect("decode 3-frame GIF");
+        assert!(anim.is_animated());
+        assert_eq!(anim.frames.len(), 3);
+        assert_eq!((anim.width, anim.height), (40, 40));
+        assert_eq!(anim.frames[0].delay_ms, 100);
+        assert_eq!(anim.frames[1].delay_ms, 150);
+        assert_eq!(anim.frames[2].delay_ms, 200);
+        assert_eq!(anim.total_duration_ms, 450);
+
+        let f0 = anim.frames[0].handle.id();
+        let f1 = anim.frames[1].handle.id();
+        let f2 = anim.frames[2].handle.id();
+        assert_ne!(f0, f1);
+        assert_ne!(f1, f2);
+
+        // Verify accurate cycling across frame boundaries and seamless wrap-around.
+        assert_eq!(anim.frame_at_ms(0).unwrap().id(), f0);
+        assert_eq!(anim.frame_at_ms(99).unwrap().id(), f0);
+        assert_eq!(anim.frame_at_ms(100).unwrap().id(), f1);
+        assert_eq!(anim.frame_at_ms(249).unwrap().id(), f1);
+        assert_eq!(anim.frame_at_ms(250).unwrap().id(), f2);
+        assert_eq!(anim.frame_at_ms(449).unwrap().id(), f2);
+        assert_eq!(anim.frame_at_ms(450).unwrap().id(), f0);
+        assert_eq!(anim.frame_at_ms(550).unwrap().id(), f1);
+
+        // Static non-GIF PNG gracefully falls back to a 1-frame AnimatedMedia.
+        let static_png = encode_test_png(32, 32, [10, 20, 30, 255]);
+        let static_anim = decode_animated_gif_frames(&static_png, 64, 48).expect("PNG fallback");
+        assert!(!static_anim.is_animated());
+        assert_eq!(static_anim.frames.len(), 1);
+        assert_eq!((static_anim.width, static_anim.height), (32, 32));
+
+        // Verify MediaCache::get_or_fetch_animated_gif caches on disk + RAM and survives trim_memory().
+        let dir = temp_cache_dir("animated_gif");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind GIF test server");
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let srv_hits = Arc::clone(&hits);
+        let srv_stop = Arc::clone(&stop);
+        let srv_gif = Arc::new(gif_bytes);
+
+        listener.set_nonblocking(true).unwrap();
+        let server_thread = std::thread::spawn(move || {
+            while !srv_stop.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                        let h = Arc::clone(&srv_hits);
+                        let body = Arc::clone(&srv_gif);
+                        std::thread::spawn(move || {
+                            h.fetch_add(1, Ordering::SeqCst);
+                            let mut req_buf = Vec::with_capacity(512);
+                            let mut chunk = [0u8; 512];
+                            while req_buf.len() < 4096 {
+                                match stream.read(&mut chunk) {
+                                    Ok(0) => break,
+                                    Ok(n) => {
+                                        req_buf.extend_from_slice(&chunk[..n]);
+                                        if req_buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                            break;
+                                        }
+                                    }
+                                    Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                                        continue
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
+                            let header = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: image/gif\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            );
+                            let _ = stream.write_all(header.as_bytes());
+                            let _ = stream.write_all(&body);
+                            let _ = stream.flush();
+                            let _ = stream.shutdown(std::net::Shutdown::Write);
+                        });
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let cache = MediaCache::open_in_dir(&dir).unwrap();
+        let client = reqwest::Client::new();
+        let gif_url = format!("http://{addr}/images/emoticon2x/emo_roger.gif");
+
+        let fetched = cache
+            .get_or_fetch_animated_gif(&gif_url, &client)
+            .await
+            .expect("fetch animated GIF");
+        assert!(fetched.is_animated());
+        assert_eq!(fetched.frames.len(), 3);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(cache.has_on_disk(&gif_url));
+
+        let mem_hit = cache
+            .get_memory_animated_gif(&gif_url)
+            .expect("animated GIF memory hit");
+        assert_eq!(mem_hit.frames[0].handle.id(), fetched.frames[0].handle.id());
+
+        // trim_memory clears RAM cache; subsequent fetch decodes from disk with 0 extra HTTP requests.
+        cache.trim_memory();
+        assert!(cache.get_memory_animated_gif(&gif_url).is_none());
+        let reloaded = cache
+            .get_or_fetch_animated_gif(&gif_url, &client)
+            .await
+            .expect("reload animated GIF from disk");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(reloaded.frames.len(), 3);
+        assert_eq!(reloaded.total_duration_ms, 450);
 
         stop.store(true, Ordering::Relaxed);
         let _ = server_thread.join();

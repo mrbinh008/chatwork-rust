@@ -134,6 +134,43 @@ impl ChatworkClient {
         Ok(out)
     }
 
+    /// Fetch a single member's full Chatwork profile via `get_account_info.php?get_private_data=1`
+    /// (matching live Chatwork Web's Profile Modal), falling back cleanly to `load_account_info`.
+    pub async fn get_account_profile(&self, account_id: u64) -> Result<Option<Account>, ApiError> {
+        if account_id == 0 {
+            return Ok(None);
+        }
+
+        let query = [("get_private_data", "1".to_string())];
+        let pdata = json!({ "aid": [account_id] });
+        match self
+            .post_gateway_with_headers(
+                "get_account_info.php",
+                &query,
+                pdata,
+                &[("x-cw-task-edit-multi-enabled", "true")],
+            )
+            .await
+        {
+            Ok(raw) => {
+                let parsed = parse_account_info_response(&raw, self.base_url());
+                if let Some(acc) = parsed.into_iter().find(|a| a.account_id == account_id) {
+                    return Ok(Some(acc));
+                }
+            }
+            Err(err @ ApiError::SessionExpired(_)) => return Err(err),
+            Err(err) => {
+                debug!(
+                    "get_account_profile(get_private_data=1) for aid={} failed, falling back: {}",
+                    account_id, err
+                );
+            }
+        }
+
+        let fallback = self.load_account_info(&[account_id]).await?;
+        Ok(fallback.into_iter().find(|a| a.account_id == account_id))
+    }
+
     async fn load_account_info_batch(&self, chunk: &[u64]) -> Result<Vec<Account>, ApiError> {
         let csv = join_ids(chunk);
         let pdata_primary = build_account_info_pdata(chunk);
@@ -2797,6 +2834,7 @@ mod tests {
         let client = ChatworkClient::from_session(&bundle).unwrap();
         let res = client.load_account_info(&[0, 0]).await.unwrap();
         assert!(res.is_empty());
+        assert_eq!(client.get_account_profile(0).await.unwrap(), None);
     }
 
     #[test]
@@ -2925,6 +2963,47 @@ mod tests {
         // Empty status-only object must NOT synthesize a bogus account.
         let empty_stub = json!({ "result": { "id": 1 } });
         assert!(parse_account_info_response(&empty_stub, "https://www.chatwork.com").is_empty());
+
+        // Full `get_account_info.php?get_private_data=1` member profile payload
+        let full_profile = json!({
+            "status": { "success": true },
+            "result": {
+                "account_dat": {
+                    "100001": {
+                        "aid": 100001,
+                        "gid": 8800,
+                        "name": "Alice Nguyen",
+                        "cwid": "alice_thk",
+                        "onm": "THK Holdings",
+                        "dp": "Core Platform",
+                        "title": "Senior Rust Engineer",
+                        "url": "https://example.com/alice",
+                        "intro": "Building THK-Chat native client",
+                        "mail": "alice@example.com",
+                        "av": "avatar/100001.rsz.png",
+                        "rid": 400005555
+                    }
+                }
+            }
+        });
+        let profs = parse_account_info_response(&full_profile, "https://www.chatwork.com");
+        assert_eq!(profs.len(), 1);
+        let p = &profs[0];
+        assert_eq!(p.account_id, 100001);
+        assert_eq!(p.organization_id, 8800);
+        assert_eq!(p.name, "Alice Nguyen");
+        assert_eq!(p.chatwork_id, "alice_thk");
+        assert_eq!(p.organization_name, "THK Holdings");
+        assert_eq!(p.department, "Core Platform");
+        assert_eq!(p.title, "Senior Rust Engineer");
+        assert_eq!(p.url, "https://example.com/alice");
+        assert_eq!(p.introduction, "Building THK-Chat native client");
+        assert_eq!(p.mail, "alice@example.com");
+        assert_eq!(p.room_id, Some(400005555));
+        assert_eq!(
+            p.avatar_image_url,
+            "https://appdata.chatwork.com/avatar/100001.rsz.png"
+        );
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Multiple Built-in Themes & External Custom Theme Plugin Engine (pure Rust, UI-independent).
 //!
-//! Provides 10 curated built-in themes (5 Dark, 5 Light) with WCAG-verified contrast,
+//! Provides 12 curated built-in themes (6 Dark, 6 Light — including exact 100% live Chatwork Web
+//! Maruni Light & Dark themes) with WCAG 2.1 AA contrast verification,
 //! hex color parsing/formatting, safe theme slug sanitization, and atomic JSON v1
 //! plugin loading, importing, deleting, and exporting under `%APPDATA%\Chatwork\themes\`.
 
@@ -32,6 +33,42 @@ const fn rgba(rgb: u32, a: f32) -> [f32; 4] {
 
 const fn rgb(hex_rgb: u32) -> [f32; 4] {
     rgba(hex_rgb, 1.0)
+}
+
+fn srgb_to_linear(c: f32) -> f32 {
+    let v = c.clamp(0.0, 1.0);
+    if v <= 0.03928 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// WCAG 2.1 relative luminance for an sRGB `[r, g, b, a]` color (`0.0..=1.0`).
+pub fn relative_luminance(rgba: [f32; 4]) -> f32 {
+    0.2126 * srgb_to_linear(rgba[0])
+        + 0.7152 * srgb_to_linear(rgba[1])
+        + 0.0722 * srgb_to_linear(rgba[2])
+}
+
+/// WCAG 2.1 contrast ratio (`1.0..=21.0`) between foreground and background sRGB colors.
+pub fn contrast_ratio(fg: [f32; 4], bg: [f32; 4]) -> f32 {
+    let l1 = relative_luminance(fg);
+    let l2 = relative_luminance(bg);
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Select crisp white (`#FFFFFF`) or near-black (`#0F141A`) text — whichever yields
+/// strictly higher WCAG 2.1 contrast ratio against `bg`.
+pub fn best_contrast_text_rgba(bg: [f32; 4]) -> [f32; 4] {
+    const WHITE: [f32; 4] = rgb(0xFFFFFF);
+    const DARK: [f32; 4] = rgb(0x0F141A);
+    if contrast_ratio(WHITE, bg) > contrast_ratio(DARK, bg) {
+        WHITE
+    } else {
+        DARK
+    }
 }
 
 /// Five representative swatches used to draw theme cards in Settings -> Appearance.
@@ -104,19 +141,47 @@ const LIGHT_PREVIEW: ThemePreviewSwatches = ThemePreviewSwatches {
     header_bg: rgb(0x13202F),
     sidebar_bg: rgb(0xF5F5F4),
     timeline_bg: rgb(0xFFFFFF),
-    accent_primary: rgb(0x006A9C),
-    text_primary: rgb(0x1A1A1A),
+    accent_primary: rgb(0x006699),
+    text_primary: rgb(0x1F2328),
 };
 
 const DARK_PREVIEW: ThemePreviewSwatches = ThemePreviewSwatches {
     header_bg: rgb(0x12161B),
     sidebar_bg: rgb(0x1B1F24),
     timeline_bg: rgb(0x161A1E),
-    accent_primary: rgb(0x3B9AD9),
+    accent_primary: rgb(0x2374C2),
     text_primary: rgb(0xE6EDF3),
 };
 
 static BUILTIN_THEMES: &[BuiltinThemeSpec] = &[
+    BuiltinThemeSpec {
+        id: "chatwork-web-100",
+        name: "Chatwork Web 100%",
+        description_vi: "Giao diện sáng chuẩn 100% Chatwork bản Web (Maruni Light).",
+        description_en: "100% authentic live Chatwork Web Maruni Light UI palette.",
+        is_dark: false,
+        preview: ThemePreviewSwatches {
+            header_bg: rgb(0x13202F),
+            sidebar_bg: rgb(0xEBEFF4),
+            timeline_bg: rgb(0xF8FAFC),
+            accent_primary: rgb(0x1A51B7),
+            text_primary: rgb(0x242424),
+        },
+    },
+    BuiltinThemeSpec {
+        id: "chatwork-web-dark-100",
+        name: "Chatwork Web Dark 100%",
+        description_vi: "Giao diện tối chuẩn 100% Chatwork bản Web (Maruni Dark).",
+        description_en: "100% authentic live Chatwork Web Maruni Dark UI palette.",
+        is_dark: true,
+        preview: ThemePreviewSwatches {
+            header_bg: rgb(0x13202F),
+            sidebar_bg: rgb(0x0D1723),
+            timeline_bg: rgb(0x13202F),
+            accent_primary: rgb(0x78A7FF),
+            text_primary: rgb(0xDCE0E5),
+        },
+    },
     BuiltinThemeSpec {
         id: CHATWORK_LIGHT_ID,
         name: "Chatwork Light",
@@ -144,7 +209,7 @@ static BUILTIN_THEMES: &[BuiltinThemeSpec] = &[
             sidebar_bg: rgb(0x1A1B26),
             timeline_bg: rgb(0x1F2335),
             accent_primary: rgb(0x7AA2F7),
-            text_primary: rgb(0xC0CAF5),
+            text_primary: rgb(0xC8D3FA),
         },
     },
     BuiltinThemeSpec {
@@ -227,8 +292,8 @@ static BUILTIN_THEMES: &[BuiltinThemeSpec] = &[
             header_bg: rgb(0x303446),
             sidebar_bg: rgb(0xE6E9EF),
             timeline_bg: rgb(0xEFF1F5),
-            accent_primary: rgb(0x1E66F5),
-            text_primary: rgb(0x4C4F69),
+            accent_primary: rgb(0x1A5CE0),
+            text_primary: rgb(0x2D3045),
         },
     },
     BuiltinThemeSpec {
@@ -241,13 +306,13 @@ static BUILTIN_THEMES: &[BuiltinThemeSpec] = &[
             header_bg: rgb(0x073642),
             sidebar_bg: rgb(0xEEE8D5),
             timeline_bg: rgb(0xFDF6E3),
-            accent_primary: rgb(0x268BD2),
+            accent_primary: rgb(0x146EAA),
             text_primary: rgb(0x073642),
         },
     },
 ];
 
-/// Return all 10 curated built-in themes.
+/// Return all 12 curated built-in themes.
 pub fn builtin_themes() -> &'static [BuiltinThemeSpec] {
     BUILTIN_THEMES
 }
@@ -260,10 +325,138 @@ pub fn builtin_theme_by_id(id: &str) -> Option<&'static BuiltinThemeSpec> {
         .find(|spec| spec.id.eq_ignore_ascii_case(norm))
 }
 
-/// Return `(base_kind_dark_or_light, is_dark, token_overrides)` for any of the 10 built-in themes.
+/// Return `(base_kind_dark_or_light, is_dark, token_overrides)` for any of the 12 built-in themes.
 pub fn builtin_theme_overrides(id: &str) -> Option<(&'static str, bool, Vec<(&'static str, [f32; 4])>)> {
     let norm = id.trim().to_ascii_lowercase();
     match norm.as_str() {
+        "chatwork-web-100" => Some((
+            "light",
+            false,
+            vec![
+                ("header_bg", rgb(0x13202F)),
+                ("header_item_hover", rgb(0x1E3651)),
+                ("header_item_active", rgb(0x153458)),
+                ("header_input_bg", rgb(0x182D46)),
+                ("header_text", rgb(0xFFFFFF)),
+                ("header_text_muted", rgb(0xB0BECE)),
+                ("sidebar_bg", rgb(0xEBEFF4)),
+                ("sidebar_item_hover", rgb(0xFFFFFF)),
+                ("sidebar_item_active", rgb(0xDBE6F3)),
+                ("sidebar_folder_bg", rgb(0xE1E7F0)),
+                ("timeline_bg", rgb(0xF8FAFC)),
+                ("timeline_msg_hover", rgb(0xFFFFFF)),
+                ("timeline_mention_bg", rgb(0xE4F6F3)),
+                ("timeline_highlight_bg", rgb(0xDCF0FA)),
+                ("room_info_bg", rgb(0xEBEFF4)),
+                ("surface_elevated", rgb(0xFFFFFF)),
+                ("surface_subtle", rgb(0xEBEFF4)),
+                ("surface_hover", rgb(0xE1E7F0)),
+                ("border_subtle", rgb(0xD2DBE5)),
+                ("border_strong", rgb(0xA9BACE)),
+                ("text_primary", rgb(0x242424)),
+                ("text_secondary", rgb(0x474747)),
+                ("text_muted", rgb(0x5C646E)),
+                ("text_on_accent", rgb(0xFFFFFF)),
+                ("accent_primary", rgb(0x1A51B7)),
+                ("accent_hover", rgb(0x255FD0)),
+                ("accent_soft", rgb(0xDBE6F3)),
+                ("badge_unread", rgb(0x436475)),
+                ("badge_mention", rgb(0xD10013)),
+                ("tag_to_bg", rgb(0x57CAB3)),
+                ("tag_to_fg", rgb(0x004235)),
+                ("tag_reply_bg", rgb(0xDBE6F3)),
+                ("tag_reply_fg", rgb(0x1A50B7)),
+                ("info_box_border", rgb(0xB8C2CC)),
+                ("info_box_bg", rgb(0xFFFFFF)),
+                ("info_title_bg", rgb(0xEBEFF4)),
+                ("code_bg", rgb(0xE6EBF0)),
+                ("code_border", rgb(0xD2DBE5)),
+                ("quote_border", rgb(0x436475)),
+                ("quote_bg", rgb(0xF1F5F9)),
+                ("reaction_bg", rgb(0xF8FAFC)),
+                ("reaction_active_bg", rgb(0xDCE8F7)),
+                ("reaction_active_border", rgb(0x2E5190)),
+                ("translation_bg", rgb(0xEDF5FD)),
+                ("translation_border", rgb(0xA9C8EB)),
+                ("unread_divider", rgb(0xC42760)),
+                ("quick_leave_bg", rgb(0xE4F6F3)),
+                ("quick_leave_border", rgb(0x57CAB3)),
+                ("edit_banner_bg", rgb(0xFFF6D6)),
+                ("task_overdue", rgb(0xC42760)),
+                ("success", rgb(0x197A00)),
+                ("warning", rgb(0x8A5400)),
+                ("danger", rgb(0xD10013)),
+                ("danger_soft", rgb(0xFCE8EA)),
+                ("backdrop", rgba(0x13202F, 0.45)),
+                ("shadow_color", rgba(0x13202F, 0.14)),
+                ("scrollbar_thumb", rgba(0x436475, 0.32)),
+                ("scrollbar_thumb_hover", rgba(0x436475, 0.56)),
+            ],
+        )),
+        "chatwork-web-dark-100" => Some((
+            "dark",
+            true,
+            vec![
+                ("header_bg", rgb(0x13202F)),
+                ("header_item_hover", rgb(0x1E3651)),
+                ("header_item_active", rgb(0x153458)),
+                ("header_input_bg", rgb(0x182D46)),
+                ("header_text", rgb(0xFFFFFF)),
+                ("header_text_muted", rgb(0xB0BECE)),
+                ("sidebar_bg", rgb(0x0D1723)),
+                ("sidebar_item_hover", rgb(0x16273B)),
+                ("sidebar_item_active", rgb(0x09275A)),
+                ("sidebar_folder_bg", rgb(0x111F30)),
+                ("timeline_bg", rgb(0x13202F)),
+                ("timeline_msg_hover", rgb(0x18283B)),
+                ("timeline_mention_bg", rgb(0x013738)),
+                ("timeline_highlight_bg", rgb(0x1A3A5C)),
+                ("room_info_bg", rgb(0x0D1723)),
+                ("surface_elevated", rgb(0x182D46)),
+                ("surface_subtle", rgb(0x142336)),
+                ("surface_hover", rgb(0x1F3552)),
+                ("border_subtle", rgb(0x203650)),
+                ("border_strong", rgb(0x36506E)),
+                ("text_primary", rgb(0xDCE0E5)),
+                ("text_secondary", rgb(0xB8C0CA)),
+                ("text_muted", rgb(0x92A6B8)),
+                ("text_on_accent", rgb(0x0B1524)),
+                ("accent_primary", rgb(0x78A7FF)),
+                ("accent_hover", rgb(0x94BAFF)),
+                ("accent_soft", rgb(0x16305A)),
+                ("badge_unread", rgb(0x86A9BB)),
+                ("badge_mention", rgb(0xF25C69)),
+                ("tag_to_bg", rgb(0x007A61)),
+                ("tag_to_fg", rgb(0xFFFFFF)),
+                ("tag_reply_bg", rgb(0x153052)),
+                ("tag_reply_fg", rgb(0x89B4FF)),
+                ("info_box_border", rgb(0x36506E)),
+                ("info_box_bg", rgb(0x1D2A39)),
+                ("info_title_bg", rgb(0x0D1723)),
+                ("code_bg", rgb(0x0E1823)),
+                ("code_border", rgb(0x243A54)),
+                ("quote_border", rgb(0x86A9BB)),
+                ("quote_bg", rgb(0x162436)),
+                ("reaction_bg", rgb(0x182D46)),
+                ("reaction_active_bg", rgb(0x0F2E5C)),
+                ("reaction_active_border", rgb(0x78A7FF)),
+                ("translation_bg", rgb(0x162840)),
+                ("translation_border", rgb(0x2E5190)),
+                ("unread_divider", rgb(0xF25C69)),
+                ("quick_leave_bg", rgb(0x013738)),
+                ("quick_leave_border", rgb(0x00856A)),
+                ("edit_banner_bg", rgb(0x2D2A1A)),
+                ("task_overdue", rgb(0xFF7A85)),
+                ("success", rgb(0x52D273)),
+                ("warning", rgb(0xF2C94C)),
+                ("danger", rgb(0xFF7A85)),
+                ("danger_soft", rgb(0x3A1A22)),
+                ("backdrop", rgba(0x060C14, 0.66)),
+                ("shadow_color", rgba(0x000000, 0.45)),
+                ("scrollbar_thumb", rgba(0x86A9BB, 0.30)),
+                ("scrollbar_thumb_hover", rgba(0x86A9BB, 0.54)),
+            ],
+        )),
         "chatwork-light" => Some(("light", false, Vec::new())),
         "chatwork-dark" => Some(("dark", true, Vec::new())),
         "tokyo-night" => Some((
@@ -290,9 +483,9 @@ pub fn builtin_theme_overrides(id: &str) -> Option<(&'static str, bool, Vec<(&'s
                 ("surface_hover", rgb(0x333A56)),
                 ("border_subtle", rgb(0x292E42)),
                 ("border_strong", rgb(0x3B4261)),
-                ("text_primary", rgb(0xC0CAF5)),
-                ("text_secondary", rgb(0x9AA5CE)),
-                ("text_muted", rgb(0x787C99)),
+                ("text_primary", rgb(0xC8D3FA)),
+                ("text_secondary", rgb(0xAEB7DC)),
+                ("text_muted", rgb(0x98A0C0)),
                 ("text_on_accent", rgb(0x16161E)),
                 ("accent_primary", rgb(0x7AA2F7)),
                 ("accent_hover", rgb(0x89B4FA)),
@@ -355,8 +548,8 @@ pub fn builtin_theme_overrides(id: &str) -> Option<(&'static str, bool, Vec<(&'s
                 ("border_subtle", rgb(0x313244)),
                 ("border_strong", rgb(0x45475A)),
                 ("text_primary", rgb(0xCDD6F4)),
-                ("text_secondary", rgb(0xA6ADC8)),
-                ("text_muted", rgb(0x7F849C)),
+                ("text_secondary", rgb(0xB4BCD8)),
+                ("text_muted", rgb(0x979DB8)),
                 ("text_on_accent", rgb(0x11111B)),
                 ("accent_primary", rgb(0x89B4FA)),
                 ("accent_hover", rgb(0xB4BEFE)),
@@ -419,8 +612,8 @@ pub fn builtin_theme_overrides(id: &str) -> Option<(&'static str, bool, Vec<(&'s
                 ("border_subtle", rgb(0x3B3E52)),
                 ("border_strong", rgb(0x505470)),
                 ("text_primary", rgb(0xF8F8F2)),
-                ("text_secondary", rgb(0xBAC4E2)),
-                ("text_muted", rgb(0x8B94B8)),
+                ("text_secondary", rgb(0xC6CEE9)),
+                ("text_muted", rgb(0xA1ABCE)),
                 ("text_on_accent", rgb(0x191A21)),
                 ("accent_primary", rgb(0xBD93F9)),
                 ("accent_hover", rgb(0xCAA9FA)),
@@ -447,10 +640,10 @@ pub fn builtin_theme_overrides(id: &str) -> Option<(&'static str, bool, Vec<(&'s
                 ("quick_leave_bg", rgb(0x1D3529)),
                 ("quick_leave_border", rgb(0x3A7D56)),
                 ("edit_banner_bg", rgb(0x3D3620)),
-                ("task_overdue", rgb(0xFF5555)),
+                ("task_overdue", rgb(0xFF6E6E)),
                 ("success", rgb(0x50FA7B)),
                 ("warning", rgb(0xF1FA8C)),
-                ("danger", rgb(0xFF5555)),
+                ("danger", rgb(0xFF6E6E)),
                 ("danger_soft", rgb(0x422026)),
                 ("backdrop", rgba(0x0E0F14, 0.66)),
                 ("shadow_color", rgba(0x000000, 0.44)),
@@ -483,14 +676,14 @@ pub fn builtin_theme_overrides(id: &str) -> Option<(&'static str, bool, Vec<(&'s
                 ("border_subtle", rgb(0x3B4252)),
                 ("border_strong", rgb(0x4C566A)),
                 ("text_primary", rgb(0xECEFF4)),
-                ("text_secondary", rgb(0xC2CBD9)),
-                ("text_muted", rgb(0x8E9BB0)),
+                ("text_secondary", rgb(0xCBD3E0)),
+                ("text_muted", rgb(0xAEBACD)),
                 ("text_on_accent", rgb(0x1D222B)),
                 ("accent_primary", rgb(0x88C0D0)),
                 ("accent_hover", rgb(0x8FBCBB)),
                 ("accent_soft", rgb(0x2E4350)),
                 ("badge_unread", rgb(0x5E81AC)),
-                ("badge_mention", rgb(0xBF616A)),
+                ("badge_mention", rgb(0xB54F59)),
                 ("tag_to_bg", rgb(0x293D34)),
                 ("tag_to_fg", rgb(0xA3BE8C)),
                 ("tag_reply_bg", rgb(0x2D4050)),
@@ -511,10 +704,10 @@ pub fn builtin_theme_overrides(id: &str) -> Option<(&'static str, bool, Vec<(&'s
                 ("quick_leave_bg", rgb(0x283A33)),
                 ("quick_leave_border", rgb(0x587A5C)),
                 ("edit_banner_bg", rgb(0x3F3928)),
-                ("task_overdue", rgb(0xD0727A)),
+                ("task_overdue", rgb(0xE88890)),
                 ("success", rgb(0xA3BE8C)),
                 ("warning", rgb(0xEBCB8B)),
-                ("danger", rgb(0xD0727A)),
+                ("danger", rgb(0xE88890)),
                 ("danger_soft", rgb(0x3F272B)),
                 ("backdrop", rgba(0x171A21, 0.66)),
                 ("shadow_color", rgba(0x000000, 0.40)),
@@ -547,18 +740,18 @@ pub fn builtin_theme_overrides(id: &str) -> Option<(&'static str, bool, Vec<(&'s
                 ("border_subtle", rgb(0x3C3836)),
                 ("border_strong", rgb(0x504945)),
                 ("text_primary", rgb(0xEBDBB2)),
-                ("text_secondary", rgb(0xBDAE93)),
-                ("text_muted", rgb(0x928374)),
+                ("text_secondary", rgb(0xD1C3A8)),
+                ("text_muted", rgb(0xB8A99A)),
                 ("text_on_accent", rgb(0x1D2021)),
                 ("accent_primary", rgb(0xFABD2F)),
                 ("accent_hover", rgb(0xFAC748)),
                 ("accent_soft", rgb(0x45381F)),
-                ("badge_unread", rgb(0x458588)),
+                ("badge_unread", rgb(0x3B767A)),
                 ("badge_mention", rgb(0xCC241D)),
                 ("tag_to_bg", rgb(0x2A3723)),
                 ("tag_to_fg", rgb(0xB8BB26)),
                 ("tag_reply_bg", rgb(0x2A3838)),
-                ("tag_reply_fg", rgb(0x83A598)),
+                ("tag_reply_fg", rgb(0x8EC0A8)),
                 ("info_box_border", rgb(0x504945)),
                 ("info_box_bg", rgb(0x232221)),
                 ("info_title_bg", rgb(0x35312E)),
@@ -575,10 +768,10 @@ pub fn builtin_theme_overrides(id: &str) -> Option<(&'static str, bool, Vec<(&'s
                 ("quick_leave_bg", rgb(0x283422)),
                 ("quick_leave_border", rgb(0x687A3A)),
                 ("edit_banner_bg", rgb(0x3E331C)),
-                ("task_overdue", rgb(0xFB4934)),
+                ("task_overdue", rgb(0xFF6B57)),
                 ("success", rgb(0xB8BB26)),
                 ("warning", rgb(0xFABD2F)),
-                ("danger", rgb(0xFB4934)),
+                ("danger", rgb(0xFF6B57)),
                 ("danger_soft", rgb(0x42211E)),
                 ("backdrop", rgba(0x121415, 0.66)),
                 ("shadow_color", rgba(0x000000, 0.44)),
@@ -611,8 +804,8 @@ pub fn builtin_theme_overrides(id: &str) -> Option<(&'static str, bool, Vec<(&'s
                 ("border_subtle", rgb(0xD0D7DE)),
                 ("border_strong", rgb(0xAFB8C1)),
                 ("text_primary", rgb(0x1F2328)),
-                ("text_secondary", rgb(0x57606A)),
-                ("text_muted", rgb(0x6E7781)),
+                ("text_secondary", rgb(0x4B535C)),
+                ("text_muted", rgb(0x5E6771)),
                 ("text_on_accent", rgb(0xFFFFFF)),
                 ("accent_primary", rgb(0x0969DA)),
                 ("accent_hover", rgb(0x0550AE)),
@@ -674,15 +867,15 @@ pub fn builtin_theme_overrides(id: &str) -> Option<(&'static str, bool, Vec<(&'s
                 ("surface_hover", rgb(0xD8DCE6)),
                 ("border_subtle", rgb(0xCCD0DA)),
                 ("border_strong", rgb(0xBCC0CC)),
-                ("text_primary", rgb(0x4C4F69)),
-                ("text_secondary", rgb(0x5C5F77)),
-                ("text_muted", rgb(0x6C6F85)),
+                ("text_primary", rgb(0x2D3045)),
+                ("text_secondary", rgb(0x42455B)),
+                ("text_muted", rgb(0x53566B)),
                 ("text_on_accent", rgb(0xFFFFFF)),
-                ("accent_primary", rgb(0x1E66F5)),
-                ("accent_hover", rgb(0x1653CC)),
+                ("accent_primary", rgb(0x1A5CE0)),
+                ("accent_hover", rgb(0x1349B8)),
                 ("accent_soft", rgb(0xD7E4FD)),
-                ("badge_unread", rgb(0x1E66F5)),
-                ("badge_mention", rgb(0xD20F39)),
+                ("badge_unread", rgb(0x1A5CE0)),
+                ("badge_mention", rgb(0xBE0E34)),
                 ("tag_to_bg", rgb(0xD8F0DC)),
                 ("tag_to_fg", rgb(0x266B1A)),
                 ("tag_reply_bg", rgb(0xD8E5FC)),
@@ -696,17 +889,17 @@ pub fn builtin_theme_overrides(id: &str) -> Option<(&'static str, bool, Vec<(&'s
                 ("quote_bg", rgb(0xE9ECF2)),
                 ("reaction_bg", rgb(0xE6E9EF)),
                 ("reaction_active_bg", rgb(0xD7E4FD)),
-                ("reaction_active_border", rgb(0x1E66F5)),
+                ("reaction_active_border", rgb(0x1A5CE0)),
                 ("translation_bg", rgb(0xE8EFFC)),
                 ("translation_border", rgb(0xB0C6F2)),
-                ("unread_divider", rgb(0xD20F39)),
+                ("unread_divider", rgb(0xBE0E34)),
                 ("quick_leave_bg", rgb(0xDCEFE0)),
                 ("quick_leave_border", rgb(0x88C494)),
                 ("edit_banner_bg", rgb(0xFBF0D3)),
-                ("task_overdue", rgb(0xD20F39)),
+                ("task_overdue", rgb(0xBE0E34)),
                 ("success", rgb(0x266B1A)),
-                ("warning", rgb(0xB86D0A)),
-                ("danger", rgb(0xD20F39)),
+                ("warning", rgb(0x965700)),
+                ("danger", rgb(0xBE0E34)),
                 ("danger_soft", rgb(0xFADCE3)),
                 ("backdrop", rgba(0x303446, 0.44)),
                 ("shadow_color", rgba(0x303446, 0.14)),
@@ -723,7 +916,7 @@ pub fn builtin_theme_overrides(id: &str) -> Option<(&'static str, bool, Vec<(&'s
                 ("header_item_active", rgb(0x145668)),
                 ("header_input_bg", rgb(0x0D4655)),
                 ("header_text", rgb(0xFDF6E3)),
-                ("header_text_muted", rgb(0x93A1A1)),
+                ("header_text_muted", rgb(0xB0C0C0)),
                 ("sidebar_bg", rgb(0xEEE8D5)),
                 ("sidebar_item_hover", rgb(0xE5DEC9)),
                 ("sidebar_item_active", rgb(0xD7E6EE)),
@@ -739,13 +932,13 @@ pub fn builtin_theme_overrides(id: &str) -> Option<(&'static str, bool, Vec<(&'s
                 ("border_subtle", rgb(0xD8D0BA)),
                 ("border_strong", rgb(0xBEB59E)),
                 ("text_primary", rgb(0x073642)),
-                ("text_secondary", rgb(0x4D6269)),
-                ("text_muted", rgb(0x657B83)),
+                ("text_secondary", rgb(0x384E55)),
+                ("text_muted", rgb(0x4C6168)),
                 ("text_on_accent", rgb(0xFFFFFF)),
-                ("accent_primary", rgb(0x268BD2)),
-                ("accent_hover", rgb(0x1D73B0)),
+                ("accent_primary", rgb(0x146EAA)),
+                ("accent_hover", rgb(0x0F5B8E)),
                 ("accent_soft", rgb(0xDCEBF2)),
-                ("badge_unread", rgb(0x268BD2)),
+                ("badge_unread", rgb(0x146EAA)),
                 ("badge_mention", rgb(0xDC322F)),
                 ("tag_to_bg", rgb(0xE4EED4)),
                 ("tag_to_fg", rgb(0x4B6300)),
@@ -760,17 +953,17 @@ pub fn builtin_theme_overrides(id: &str) -> Option<(&'static str, bool, Vec<(&'s
                 ("quote_bg", rgb(0xF5EEDB)),
                 ("reaction_bg", rgb(0xEFE8D5)),
                 ("reaction_active_bg", rgb(0xDCEBF2)),
-                ("reaction_active_border", rgb(0x268BD2)),
+                ("reaction_active_border", rgb(0x146EAA)),
                 ("translation_bg", rgb(0xE9F0EE)),
                 ("translation_border", rgb(0xB0C9CF)),
                 ("unread_divider", rgb(0xDC322F)),
                 ("quick_leave_bg", rgb(0xE5EED7)),
                 ("quick_leave_border", rgb(0x9EB576)),
                 ("edit_banner_bg", rgb(0xF7EBCA)),
-                ("task_overdue", rgb(0xCB2B28)),
+                ("task_overdue", rgb(0xB8221F)),
                 ("success", rgb(0x4B6300)),
-                ("warning", rgb(0x9E6F00)),
-                ("danger", rgb(0xCB2B28)),
+                ("warning", rgb(0x8B5E00)),
+                ("danger", rgb(0xB8221F)),
                 ("danger_soft", rgb(0xF9E1DC)),
                 ("backdrop", rgba(0x073642, 0.44)),
                 ("shadow_color", rgba(0x073642, 0.14)),
@@ -791,7 +984,7 @@ fn base_palette_tokens(is_dark: bool) -> Vec<(&'static str, [f32; 4])> {
             ("header_item_active", rgb(0x28323E)),
             ("header_input_bg", rgb(0x1B2129)),
             ("header_text", rgb(0xE6EDF3)),
-            ("header_text_muted", rgb(0x8B949E)),
+            ("header_text_muted", rgb(0xA3B0BE)),
             ("sidebar_bg", rgb(0x1B1F24)),
             ("sidebar_item_hover", rgb(0x262C34)),
             ("sidebar_item_active", rgb(0x1F354D)),
@@ -807,18 +1000,18 @@ fn base_palette_tokens(is_dark: bool) -> Vec<(&'static str, [f32; 4])> {
             ("border_subtle", rgb(0x2D333B)),
             ("border_strong", rgb(0x404954)),
             ("text_primary", rgb(0xE6EDF3)),
-            ("text_secondary", rgb(0x8B949E)),
-            ("text_muted", rgb(0x6E7681)),
+            ("text_secondary", rgb(0xAAB6C4)),
+            ("text_muted", rgb(0x8F9CA9)),
             ("text_on_accent", rgb(0xFFFFFF)),
-            ("accent_primary", rgb(0x3B9AD9)),
-            ("accent_hover", rgb(0x52ADE6)),
+            ("accent_primary", rgb(0x2374C2)),
+            ("accent_hover", rgb(0x1D63A8)),
             ("accent_soft", rgb(0x193146)),
-            ("badge_unread", rgb(0x2F81F7)),
-            ("badge_mention", rgb(0xF85149)),
+            ("badge_unread", rgb(0x216AD6)),
+            ("badge_mention", rgb(0xD63638)),
             ("tag_to_bg", rgb(0x1B3B28)),
-            ("tag_to_fg", rgb(0x56D364)),
+            ("tag_to_fg", rgb(0x63D971)),
             ("tag_reply_bg", rgb(0x1A3147)),
-            ("tag_reply_fg", rgb(0x58A6FF)),
+            ("tag_reply_fg", rgb(0x6CB6FF)),
             ("info_box_border", rgb(0x3B4A5E)),
             ("info_box_bg", rgb(0x1A2029)),
             ("info_title_bg", rgb(0x222E3D)),
@@ -828,17 +1021,17 @@ fn base_palette_tokens(is_dark: bool) -> Vec<(&'static str, [f32; 4])> {
             ("quote_bg", rgb(0x1C222B)),
             ("reaction_bg", rgb(0x252B33)),
             ("reaction_active_bg", rgb(0x1C3752)),
-            ("reaction_active_border", rgb(0x3B9AD9)),
+            ("reaction_active_border", rgb(0x6CB6FF)),
             ("translation_bg", rgb(0x172230)),
             ("translation_border", rgb(0x2D4D70)),
-            ("unread_divider", rgb(0xF85149)),
+            ("unread_divider", rgb(0xFF7B72)),
             ("quick_leave_bg", rgb(0x172B1F)),
             ("quick_leave_border", rgb(0x2E5C40)),
             ("edit_banner_bg", rgb(0x2F2715)),
-            ("task_overdue", rgb(0xF85149)),
-            ("success", rgb(0x3FB950)),
-            ("warning", rgb(0xD29922)),
-            ("danger", rgb(0xF85149)),
+            ("task_overdue", rgb(0xFF7B72)),
+            ("success", rgb(0x4AC26B)),
+            ("warning", rgb(0xE3B341)),
+            ("danger", rgb(0xFF7B72)),
             ("danger_soft", rgb(0x3B1B1D)),
             ("backdrop", rgba(0x000000, 0.62)),
             ("shadow_color", rgba(0x000000, 0.42)),
@@ -852,7 +1045,7 @@ fn base_palette_tokens(is_dark: bool) -> Vec<(&'static str, [f32; 4])> {
             ("header_item_active", rgb(0x284360)),
             ("header_input_bg", rgb(0x1F3247)),
             ("header_text", rgb(0xFFFFFF)),
-            ("header_text_muted", rgb(0xA6B8CC)),
+            ("header_text_muted", rgb(0xB4C5D8)),
             ("sidebar_bg", rgb(0xF5F5F4)),
             ("sidebar_item_hover", rgb(0xE8ECEF)),
             ("sidebar_item_active", rgb(0xDCE8F6)),
@@ -867,19 +1060,19 @@ fn base_palette_tokens(is_dark: bool) -> Vec<(&'static str, [f32; 4])> {
             ("surface_hover", rgb(0xE6E9ED)),
             ("border_subtle", rgb(0xDCDFE4)),
             ("border_strong", rgb(0xC2C8D0)),
-            ("text_primary", rgb(0x1A1A1A)),
-            ("text_secondary", rgb(0x666666)),
-            ("text_muted", rgb(0x8C959F)),
+            ("text_primary", rgb(0x1F2328)),
+            ("text_secondary", rgb(0x4D5560)),
+            ("text_muted", rgb(0x5C6570)),
             ("text_on_accent", rgb(0xFFFFFF)),
-            ("accent_primary", rgb(0x006A9C)),
-            ("accent_hover", rgb(0x005580)),
+            ("accent_primary", rgb(0x006699)),
+            ("accent_hover", rgb(0x00527A)),
             ("accent_soft", rgb(0xE6F2F8)),
-            ("badge_unread", rgb(0x2174D0)),
-            ("badge_mention", rgb(0xE03E3E)),
+            ("badge_unread", rgb(0x1B66BD)),
+            ("badge_mention", rgb(0xCF2B2B)),
             ("tag_to_bg", rgb(0xDFF3E5)),
-            ("tag_to_fg", rgb(0x196B35)),
+            ("tag_to_fg", rgb(0x145C2D)),
             ("tag_reply_bg", rgb(0xE5F0FA)),
-            ("tag_reply_fg", rgb(0x006A9C)),
+            ("tag_reply_fg", rgb(0x005A87)),
             ("info_box_border", rgb(0xB9C7D9)),
             ("info_box_bg", rgb(0xFAFBFD)),
             ("info_title_bg", rgb(0xE8EEF7)),
@@ -892,14 +1085,14 @@ fn base_palette_tokens(is_dark: bool) -> Vec<(&'static str, [f32; 4])> {
             ("reaction_active_border", rgb(0x2174D0)),
             ("translation_bg", rgb(0xF2F7FF)),
             ("translation_border", rgb(0xBDD6F7)),
-            ("unread_divider", rgb(0xE03E3E)),
+            ("unread_divider", rgb(0xCF2B2B)),
             ("quick_leave_bg", rgb(0xEEF7F0)),
             ("quick_leave_border", rgb(0xA4D4B4)),
             ("edit_banner_bg", rgb(0xFFF8E6)),
-            ("task_overdue", rgb(0xD93025)),
-            ("success", rgb(0x1A7F37)),
-            ("warning", rgb(0xB76E00)),
-            ("danger", rgb(0xD93025)),
+            ("task_overdue", rgb(0xC62828)),
+            ("success", rgb(0x166F31)),
+            ("warning", rgb(0x9A5B00)),
+            ("danger", rgb(0xC62828)),
             ("danger_soft", rgb(0xFDECEC)),
             ("backdrop", rgba(0x000000, 0.45)),
             ("shadow_color", rgba(0x000000, 0.14)),
@@ -1399,28 +1592,6 @@ pub fn export_theme_plugin_json(
 mod tests {
     use super::*;
 
-    fn srgb_to_linear(c: f32) -> f64 {
-        let v = c.clamp(0.0, 1.0) as f64;
-        if v <= 0.03928 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    }
-
-    fn relative_luminance(color: [f32; 4]) -> f64 {
-        0.2126 * srgb_to_linear(color[0])
-            + 0.7152 * srgb_to_linear(color[1])
-            + 0.0722 * srgb_to_linear(color[2])
-    }
-
-    fn contrast_ratio(a: [f32; 4], b: [f32; 4]) -> f64 {
-        let la = relative_luminance(a);
-        let lb = relative_luminance(b);
-        let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
-        (hi + 0.05) / (lo + 0.05)
-    }
-
     fn temp_themes_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "thk_chat_themes_{tag}_{}_{}",
@@ -1474,7 +1645,7 @@ mod tests {
     #[test]
     fn all_ten_builtin_themes_have_unique_ids_and_wcag_readable_contrast() {
         let list = builtin_themes();
-        assert_eq!(list.len(), 10);
+        assert_eq!(list.len(), 12);
 
         let mut seen = HashSet::new();
         for spec in list {
@@ -1525,14 +1696,107 @@ mod tests {
                 );
             }
 
-            // Accent button label readability (>= 3.0 UI/bold threshold; all custom dark themes >= 7.0)
-            let accent_ratio = contrast_ratio(map["accent_primary"], map["text_on_accent"]);
-            assert!(
-                accent_ratio >= 3.0,
-                "theme '{}' failed accent contrast ({accent_ratio:.2} < 3.0)",
-                spec.id
-            );
+            // Calm, harmonious text_primary readability (>= 5.0:1) on ALL 10 tinted card surfaces across ALL 12 built-in themes
+            let tinted_surfaces = [
+                "sidebar_item_active",
+                "accent_soft",
+                "timeline_mention_bg",
+                "timeline_highlight_bg",
+                "edit_banner_bg",
+                "translation_bg",
+                "code_bg",
+                "quote_bg",
+                "info_box_bg",
+                "info_title_bg",
+            ];
+            for surface in tinted_surfaces {
+                let ratio = contrast_ratio(map["text_primary"], map[surface]);
+                assert!(
+                    ratio >= 5.0,
+                    "theme '{}' failed tinted surface contrast ({ratio:.2} < 5.0) for text_primary on {surface}",
+                    spec.id
+                );
+            }
+
+            // Accent button label readability (>= 4.8:1 across all 12 built-in themes)
+            for accent_bg in ["accent_primary", "accent_hover"] {
+                let accent_ratio = contrast_ratio(map[accent_bg], map["text_on_accent"]);
+                assert!(
+                    accent_ratio >= 4.8,
+                    "theme '{}' failed accent contrast ({accent_ratio:.2} < 4.8) for text_on_accent on {accent_bg}",
+                    spec.id
+                );
+            }
+
+            // Strict harmonious 3-tier ink & semantic contrast across all 10 override themes
+            if spec.id != CHATWORK_LIGHT_ID && spec.id != CHATWORK_DARK_ID {
+                let tiered_pairs: &[(&str, &str, f32)] = &[
+                    ("timeline_bg", "text_primary", 10.0),
+                    ("sidebar_bg", "text_primary", 10.0),
+                    ("surface_elevated", "text_primary", 8.0),
+                    ("surface_subtle", "text_primary", 7.0),
+                    ("room_info_bg", "text_primary", 8.0),
+                    ("timeline_bg", "text_secondary", 7.0),
+                    ("sidebar_bg", "text_secondary", 7.0),
+                    ("surface_elevated", "text_secondary", 6.5),
+                    ("surface_subtle", "text_secondary", 6.5),
+                    ("room_info_bg", "text_secondary", 6.5),
+                    ("timeline_bg", "text_muted", 5.0),
+                    ("sidebar_bg", "text_muted", 5.0),
+                    ("surface_elevated", "text_muted", 5.0),
+                    ("surface_subtle", "text_muted", 5.0),
+                    ("room_info_bg", "text_muted", 5.0),
+                    ("header_bg", "header_text", 5.0),
+                    ("header_input_bg", "header_text", 5.0),
+                    ("header_bg", "header_text_muted", 5.0),
+                    ("header_input_bg", "header_text_muted", 5.0),
+                    ("timeline_bg", "accent_primary", 4.5),
+                    ("surface_elevated", "accent_primary", 4.5),
+                    ("tag_to_bg", "tag_to_fg", 5.0),
+                    ("tag_reply_bg", "tag_reply_fg", 5.0),
+                    ("timeline_bg", "danger", 4.5),
+                    ("danger_soft", "danger", 4.5),
+                    ("timeline_bg", "warning", 4.5),
+                    ("surface_elevated", "warning", 4.5),
+                    ("timeline_bg", "success", 4.5),
+                    ("surface_elevated", "success", 4.5),
+                ];
+                for &(bg, fg, min_ratio) in tiered_pairs {
+                    let ratio = contrast_ratio(map[fg], map[bg]);
+                    assert!(
+                        ratio >= min_ratio,
+                        "override theme '{}' failed harmonious contrast ({ratio:.2} < {min_ratio:.1}) for {fg} on {bg}",
+                        spec.id
+                    );
+                }
+
+                for badge_key in ["badge_unread", "badge_mention"] {
+                    let bg = map[badge_key];
+                    let fg = best_contrast_text_rgba(bg);
+                    let ratio = contrast_ratio(fg, bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "override theme '{}' failed badge WCAG AA ({ratio:.2} < 4.5) for {badge_key}",
+                        spec.id
+                    );
+                }
+            }
         }
+    }
+
+    #[test]
+    fn contrast_helpers_match_wcag_21_math_and_pick_highest_contrast_text() {
+        let black = rgb(0x000000);
+        let white = rgb(0xFFFFFF);
+        assert!((relative_luminance(black) - 0.0).abs() < 1e-6);
+        assert!((relative_luminance(white) - 1.0).abs() < 1e-6);
+        assert!((contrast_ratio(white, black) - 21.0).abs() < 0.01);
+        assert!((contrast_ratio(black, black) - 1.0).abs() < 0.01);
+
+        // Dark background prefers crisp white; bright yellow/light background prefers near-black
+        assert_eq!(best_contrast_text_rgba(rgb(0x16161E)), rgb(0xFFFFFF));
+        assert_eq!(best_contrast_text_rgba(rgb(0xFABD2F)), rgb(0x0F141A));
+        assert_eq!(best_contrast_text_rgba(rgb(0xFFFFFF)), rgb(0x0F141A));
     }
 
     #[test]
@@ -1622,5 +1886,67 @@ mod tests {
         assert!(!imported.file_path.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shipped_chatwork_web_100_theme_plugins_parse_with_all_58_valid_tokens() {
+        let expected_keys: HashSet<&str> = base_palette_tokens(false)
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(expected_keys.len(), 58);
+
+        let shipped = [
+            (
+                "chatwork-web-100",
+                false,
+                include_str!("../../plugins/themes/chatwork-web-100.json"),
+            ),
+            (
+                "chatwork-web-dark-100",
+                true,
+                include_str!("../../plugins/themes/chatwork-web-dark-100.json"),
+            ),
+        ];
+
+        for (slug, expected_dark, raw_json) in shipped {
+            let loaded = parse_theme_plugin_json(
+                raw_json,
+                Some(slug),
+                PathBuf::from(format!("plugins/themes/{slug}.json")),
+            )
+            .unwrap_or_else(|e| panic!("failed to parse shipped theme {slug}: {e}"));
+
+            assert_eq!(loaded.slug, slug);
+            assert_eq!(loaded.id, format!("plugin:{slug}"));
+            assert_eq!(loaded.is_dark, expected_dark);
+            assert_eq!(
+                loaded.colors.len(),
+                58,
+                "shipped theme {slug} must define all 58 color tokens"
+            );
+            for key in loaded.colors.keys() {
+                assert!(
+                    expected_keys.contains(key.as_str()),
+                    "unexpected unknown token '{key}' in shipped theme {slug}"
+                );
+            }
+
+            // Confirm parity with built-in override colors
+            let (_, builtin_dark, overrides) =
+                builtin_theme_overrides(slug).expect("matching builtin override");
+            assert_eq!(builtin_dark, expected_dark);
+            for (k, expected_rgba) in overrides {
+                let got_rgba = loaded
+                    .colors
+                    .get(k)
+                    .unwrap_or_else(|| panic!("missing token '{k}' in {slug}.json"));
+                assert_eq!(
+                    format_hex_color(*got_rgba),
+                    format_hex_color(expected_rgba),
+                    "color mismatch for token '{k}' in {slug}.json"
+                );
+            }
+        }
     }
 }

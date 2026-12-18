@@ -30,6 +30,15 @@ pub mod ids {
     pub const HELP_SUPPORT: &str = "help_support";
 }
 
+/// macOS Command+Q (`⌘Q`) accelerator attached to the canonical Application menu
+/// `Quit THK-Chat` item (`ids::FILE_QUIT` -> `HostEvent::QuitApp`), so `Cmd+Q`
+/// cleanly quits the app even when the main window is hidden or unfocused.
+#[cfg(any(target_os = "macos", test))]
+fn macos_quit_accelerator() -> muda::accelerator::Accelerator {
+    use muda::accelerator::{Accelerator, Code, Modifiers};
+    Accelerator::new(Modifiers::META, Code::KeyQ)
+}
+
 #[cfg(target_os = "macos")]
 fn append_macos_app_menu(menu: &Menu) {
     let app_menu = Submenu::new(crate::app::APP_NAME, true);
@@ -61,7 +70,7 @@ fn append_macos_app_menu(menu: &Menu) {
         MenuId::new(ids::FILE_QUIT),
         "Quit THK-Chat",
         true,
-        None,
+        Some(macos_quit_accelerator()),
     ));
     let _ = menu.append(&app_menu);
 }
@@ -281,6 +290,23 @@ fn native_menu_label(label: &str, win_accel: &str) -> String {
     }
 }
 
+/// Whether `build_native_menu_bar()` should append an `Edit` submenu populated with
+/// `muda::PredefinedMenuItem::{undo, redo, cut, copy, paste, select_all}`.
+///
+/// On macOS, those predefined menu items register AppKit `NSMenuItem` key equivalents
+/// (`Cmd+Z`, `Shift+Cmd+Z`, `Cmd+X`, `Cmd+C`, `Cmd+V`, `Cmd+A`) targeting the `nil`
+/// firstResponder (`undo:`, `redo:`, `cut:`, `copy:`, `paste:`, `selectAll:`).
+/// In Pure-Rust Iced 0.14 + `winit`, `WinitView` does not implement those AppKit
+/// responder selectors, so AppKit's `NSMenu performKeyEquivalent:` intercepts and
+/// swallows standard copy/paste/cut/select-all/undo shortcuts before `WinitView keyDown:`
+/// / `iced_winit` ever receives them. Omitting that predefined `Edit` submenu on macOS
+/// lets Iced's `text_input` and `text_editor` handle all clipboard/editing shortcuts
+/// natively via `modifiers.command()`. (`build_menu_bar()` keeps the `Edit` submenu
+/// intact for `--legacy-webview` where `WKWebView` requires AppKit responder routing.)
+const fn should_include_predefined_edit_menu_in_native_bar() -> bool {
+    !cfg!(target_os = "macos")
+}
+
 /// Build the streamlined native application menu bar for Iced Native UI.
 pub fn build_native_menu_bar() -> Menu {
     let menu = Menu::new();
@@ -313,15 +339,22 @@ pub fn build_native_menu_bar() -> Menu {
     let _ = menu.append(&file_menu);
 
     // --- Edit ---
-    let edit_menu = Submenu::new("Edit", true);
-    let _ = edit_menu.append(&PredefinedMenuItem::undo(None));
-    let _ = edit_menu.append(&PredefinedMenuItem::redo(None));
-    let _ = edit_menu.append(&PredefinedMenuItem::separator());
-    let _ = edit_menu.append(&PredefinedMenuItem::cut(None));
-    let _ = edit_menu.append(&PredefinedMenuItem::copy(None));
-    let _ = edit_menu.append(&PredefinedMenuItem::paste(None));
-    let _ = edit_menu.append(&PredefinedMenuItem::select_all(None));
-    let _ = menu.append(&edit_menu);
+    // On macOS, omit PredefinedMenuItem Edit items in Iced Native UI so AppKit's
+    // `NSMenu performKeyEquivalent:` does not steal Cmd+C/V/X/A/Z before `winit`/`iced`.
+    if should_include_predefined_edit_menu_in_native_bar() {
+        #[cfg(not(target_os = "macos"))]
+        {
+            let edit_menu = Submenu::new("Edit", true);
+            let _ = edit_menu.append(&PredefinedMenuItem::undo(None));
+            let _ = edit_menu.append(&PredefinedMenuItem::redo(None));
+            let _ = edit_menu.append(&PredefinedMenuItem::separator());
+            let _ = edit_menu.append(&PredefinedMenuItem::cut(None));
+            let _ = edit_menu.append(&PredefinedMenuItem::copy(None));
+            let _ = edit_menu.append(&PredefinedMenuItem::paste(None));
+            let _ = edit_menu.append(&PredefinedMenuItem::select_all(None));
+            let _ = menu.append(&edit_menu);
+        }
+    }
 
     // --- View ---
     let view_menu = Submenu::new("View", true);
@@ -524,5 +557,35 @@ mod tests {
             Some(HostEvent::ToggleMaximizeWindow)
         ));
         assert!(menu_id_to_host_event("unknown_item").is_none());
+    }
+
+    #[test]
+    fn native_menu_bar_does_not_register_macos_edit_key_equivalents() {
+        assert_eq!(
+            should_include_predefined_edit_menu_in_native_bar(),
+            !cfg!(target_os = "macos")
+        );
+        let quit_accel = macos_quit_accelerator();
+        assert_eq!(quit_accel.modifiers(), muda::accelerator::Modifiers::META);
+        assert_eq!(quit_accel.key(), muda::accelerator::Code::KeyQ);
+        assert!(matches!(
+            menu_id_to_host_event(ids::FILE_QUIT),
+            Some(HostEvent::QuitApp)
+        ));
+        #[cfg(target_os = "macos")]
+        {
+            assert!(!should_include_predefined_edit_menu_in_native_bar());
+            assert_eq!(native_menu_label("Quit", "Ctrl+Q"), "Quit");
+        }
+        // Do NOT instantiate/drop `muda::Menu` in headless macOS unit tests:
+        // `muda::Menu`'s `Drop` calls `PlatformMenu::destroy` -> `NSApplication::sharedApplication`,
+        // which SIGTRAPs on headless macOS CI runners without a WindowServer session.
+        #[cfg(not(target_os = "macos"))]
+        {
+            assert!(should_include_predefined_edit_menu_in_native_bar());
+            assert_eq!(native_menu_label("Quit", "Ctrl+Q"), "Quit\tCtrl+Q");
+            let menu = build_native_menu_bar();
+            assert!(!menu.items().is_empty());
+        }
     }
 }

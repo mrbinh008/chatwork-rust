@@ -51,7 +51,7 @@ pub fn view<'a>(
             .shaping(text::Shaping::Advanced),
         container(
             text(shortcut_badge)
-                .size(10.5)
+                .size(11)
                 .font(theme::font_mono())
                 .shaping(text::Shaping::Advanced),
         )
@@ -82,10 +82,11 @@ pub fn view<'a>(
 
     let search_bar = row![
         text_input(s.search_messages_placeholder, &modal.query)
+            .id(state.global_search_input_id.clone())
             .on_input(UiMessage::GlobalSearchQueryChanged)
             .on_submit(UiMessage::GlobalSearchSubmit)
             .padding([8, 12])
-            .size(13.5)
+            .size(14)
             .width(Length::Fill)
             .style(theme::search_input),
         submit_btn,
@@ -130,7 +131,7 @@ pub fn view<'a>(
                 row![
                     icons::icon(icons::user(), 12.0, palette.accent_primary),
                     text(sender_label)
-                        .size(11.5)
+                        .size(12)
                         .color(palette.text_primary)
                         .shaping(text::Shaping::Advanced),
                 ]
@@ -187,7 +188,7 @@ pub fn view<'a>(
                 row![
                     icons::icon(icons::alert(), 15.0, palette.danger),
                     text(err)
-                        .size(12.5)
+                        .size(13)
                         .color(palette.danger)
                         .wrapping(text::Wrapping::WordOrGlyph)
                         .shaping(text::Shaping::Advanced),
@@ -252,7 +253,12 @@ pub fn view<'a>(
     let results_area: Element<'_, UiMessage> = if modal.loading {
         container(
             column![
-                icons::icon(icons::search(), 24.0, palette.accent_primary),
+                icons::icon_rotated(
+                    icons::refresh(),
+                    22.0,
+                    palette.accent_primary,
+                    state.animation_spin_radians(),
+                ),
                 text(s.loading)
                     .size(13)
                     .color(palette.text_secondary)
@@ -332,13 +338,13 @@ pub fn view<'a>(
     let footer = row![
         container(
             text(footer_hint)
-                .size(11.5)
+                .size(12)
                 .color(palette.text_muted)
                 .wrapping(text::Wrapping::WordOrGlyph)
                 .shaping(text::Shaping::Advanced),
         )
         .width(Length::Fill),
-        button(text(s.close).size(12.5).shaping(text::Shaping::Advanced))
+        button(text(s.close).size(13).shaping(text::Shaping::Advanced))
             .padding([7, 14])
             .style(theme::secondary_button)
             .on_press(UiMessage::CloseModal),
@@ -400,19 +406,21 @@ fn render_search_hit<'a>(
             .width(Length::Fixed(22.0))
             .height(Length::Fixed(22.0))
             .content_fit(ContentFit::Cover)
-            .border_radius(11.0)
+            .filter_method(image::FilterMethod::Linear)
             .into()
     } else {
+        let bg = theme::avatar_color(hit.account_id);
         container(
             text(theme::initials(&sender_name))
                 .size(10)
-                .font(theme::font_bold()),
+                .font(theme::font_bold())
+                .color(theme::contrast_text_for(bg)),
         )
         .width(Length::Fixed(22.0))
         .height(Length::Fixed(22.0))
         .center_x(Length::Fixed(22.0))
         .center_y(Length::Fixed(22.0))
-        .style(theme::avatar_circle(theme::avatar_color(hit.account_id)))
+        .style(theme::avatar_circle(bg))
         .into()
     };
 
@@ -440,7 +448,7 @@ fn render_search_hit<'a>(
     let meta_left = row![
         avatar,
         text(truncate_label(&sender_name, 26))
-            .size(12.5)
+            .size(13)
             .font(theme::font_semibold())
             .color(palette.text_primary)
             .shaping(text::Shaping::Advanced),
@@ -518,7 +526,7 @@ fn highlighted_snippet<'a>(
 
     if tokens.is_empty() || snippet.is_empty() {
         return text(snippet)
-            .size(12.5)
+            .size(13)
             .color(palette.text_secondary)
             .wrapping(text::Wrapping::WordOrGlyph)
             .shaping(text::Shaping::Advanced)
@@ -582,7 +590,7 @@ fn highlighted_snippet<'a>(
 
     rich_text(spans)
         .on_link_click(iced::never)
-        .size(12.5)
+        .size(13)
         .wrapping(text::Wrapping::WordOrGlyph)
         .into()
 }

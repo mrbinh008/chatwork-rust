@@ -11,10 +11,14 @@
 
 use iced::widget::{
     button, checkbox, column, container, image, pick_list, row, rule, scrollable, slider, space,
-    text, text_input, toggler, tooltip, Row,
+    text, text_editor, text_input, toggler, tooltip, Row,
 };
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length};
 
+use crate::api::profile::{
+    ProfilePrivacyScope, MAX_CHATWORK_ID_CHARS, MAX_ORGANIZATION_NAME_CHARS,
+    MAX_PROFILE_FIELD_CHARS, MAX_PROFILE_INTRODUCTION_CHARS, MAX_PROFILE_NAME_CHARS,
+};
 use crate::app::{APP_NAME, APP_VERSION, CHATWORK_URL, KDDI_URL, ZOOM_MAX, ZOOM_MIN};
 use crate::config::{
     normalize_font_preset, AiProviderKind, AiResponseLanguage, AppIconVariant, AppLanguage,
@@ -29,8 +33,8 @@ use crate::domain::themes::{
 };
 use crate::ui::icons;
 use crate::ui::state::{
-    AuthState, NativeAppState, SettingsModalState, SettingsTab, SyncStatus, ToolbarScope,
-    UiMessage,
+    AuthState, MyProfileFormState, NativeAppState, ProfileField, ProfilePrivacyField,
+    SettingsModalState, SettingsTab, SyncStatus, ToolbarScope, UiMessage,
 };
 use crate::ui::theme::{self, ChatworkPalette};
 
@@ -156,7 +160,7 @@ pub fn view<'a>(
         SettingsTab::Folders => folders_section(state, modal, &p, s, lang),
         SettingsTab::Ai => view_ai_tab(state, modal, &p, s, lang, content_w),
         SettingsTab::Plugins => plugins_section(state, modal, &p, s, lang),
-        SettingsTab::Account => account_and_updates_section(state, &p, s, lang),
+        SettingsTab::Account => account_and_updates_section(state, modal, &p, s, lang),
     };
 
     let content_pane = scrollable(
@@ -347,7 +351,7 @@ fn appearance_section<'a>(
     let active_theme_label = resolve_active_theme_display_name(&effective_id, state, lang);
 
     // -------------------------------------------------------------------------
-    // Card 1: Built-in Themes Gallery (10 curated themes + System Auto)
+    // Card 1: Built-in Themes Gallery (12 curated themes + System Auto)
     // -------------------------------------------------------------------------
     let system_auto_btn = button(
         row![
@@ -747,10 +751,15 @@ fn appearance_section<'a>(
     .style(theme::card);
 
     // -------------------------------------------------------------------------
-    // Card 4: Font Picker (Coding / UI)
+    // Card 4: Font Picker (Chatwork Web + Coding / UI)
     // -------------------------------------------------------------------------
     let active_font = normalize_font_preset(&state.config.font_preset);
-    let font_presets: [(&'static str, &'static str, &'static str); 4] = [
+    let font_presets: [(&'static str, &'static str, &'static str); 5] = [
+        (
+            "chatwork-web",
+            "Chatwork Web",
+            font_chatwork_web_desc(lang),
+        ),
         (
             "cascadia-mono",
             font_cascadia_mono_label(lang),
@@ -770,14 +779,14 @@ fn appearance_section<'a>(
     ];
 
     let font_grid = column![
+        font_preset_card(
+            font_presets[0].0,
+            font_presets[0].1,
+            font_presets[0].2,
+            active_font == font_presets[0].0,
+            p,
+        ),
         row![
-            font_preset_card(
-                font_presets[0].0,
-                font_presets[0].1,
-                font_presets[0].2,
-                active_font == font_presets[0].0,
-                p,
-            ),
             font_preset_card(
                 font_presets[1].0,
                 font_presets[1].1,
@@ -785,10 +794,6 @@ fn appearance_section<'a>(
                 active_font == font_presets[1].0,
                 p,
             ),
-        ]
-        .spacing(8)
-        .width(Length::Fill),
-        row![
             font_preset_card(
                 font_presets[2].0,
                 font_presets[2].1,
@@ -796,11 +801,22 @@ fn appearance_section<'a>(
                 active_font == font_presets[2].0,
                 p,
             ),
+        ]
+        .spacing(8)
+        .width(Length::Fill),
+        row![
             font_preset_card(
                 font_presets[3].0,
                 font_presets[3].1,
                 font_presets[3].2,
                 active_font == font_presets[3].0,
+                p,
+            ),
+            font_preset_card(
+                font_presets[4].0,
+                font_presets[4].1,
+                font_presets[4].2,
+                active_font == font_presets[4].0,
                 p,
             ),
         ]
@@ -1325,9 +1341,17 @@ fn font_preset_card<'a>(
     button(
         column![
             title_row,
-            text(desc).size(11).color(p.text_secondary),
+            text(desc)
+                .size(11)
+                .color(p.text_secondary)
+                .shaping(text::Shaping::Advanced),
+            text("Aa Ăă Đđ · 0123")
+                .size(11)
+                .font(sample_font)
+                .color(p.text_muted)
+                .shaping(text::Shaping::Advanced),
         ]
-        .spacing(4)
+        .spacing(3)
         .width(Length::Fill),
     )
     .width(Length::FillPortion(1))
@@ -1386,11 +1410,15 @@ fn app_icon_card<'a>(
     .width(Length::Fill);
 
     if active {
+        let on_red = theme::contrast_text_for(thk_red);
         content = content.push(
             container(
                 row![
-                    icons::icon(icons::check(), 11.0, Color::WHITE),
-                    text("Active").size(10).font(theme::font_bold()),
+                    icons::icon(icons::check(), 11.0, on_red),
+                    text("Active")
+                        .size(10)
+                        .font(theme::font_bold())
+                        .color(on_red),
                 ]
                 .spacing(3)
                 .align_y(Alignment::Center),
@@ -1398,7 +1426,7 @@ fn app_icon_card<'a>(
             .padding([2, 7])
             .style(move |_theme: &iced::Theme| container::Style {
                 background: Some(Background::Color(thk_red)),
-                text_color: Some(Color::WHITE),
+                text_color: Some(on_red),
                 border: Border {
                     color: Color::TRANSPARENT,
                     width: 0.0,
@@ -4752,17 +4780,21 @@ fn build_api_key_card<'a>(
 
 fn account_and_updates_section<'a>(
     state: &'a NativeAppState,
+    modal: &'a SettingsModalState,
     p: &ChatworkPalette,
     s: &'static Strings,
     lang: Language,
 ) -> Element<'a, UiMessage> {
-    let profile_row: Element<'a, UiMessage> = if let Some(me) = &state.my_profile {
+    let form = &modal.profile_form;
+
+    let profile_block: Element<'a, UiMessage> = if let Some(me) = &state.my_profile {
         let mut details = column![
             row![
                 text(&me.name)
                     .size(15)
                     .font(theme::font_semibold())
-                    .color(p.text_primary),
+                    .color(p.text_primary)
+                    .shaping(text::Shaping::Advanced),
                 container(
                     text(format!("#{}", me.account_id))
                         .size(11)
@@ -4781,6 +4813,7 @@ fn account_and_updates_section<'a>(
             details = details.push(
                 text(format!("@{}", me.chatwork_id))
                     .size(12)
+                    .font(theme::font_mono())
                     .color(p.text_secondary),
             );
         }
@@ -4791,16 +4824,84 @@ fn account_and_updates_section<'a>(
             (o, d) => format!("{o} · {d}"),
         };
         if !org_dept.is_empty() {
-            details = details.push(text(org_dept).size(12).color(p.text_muted));
+            details = details.push(
+                text(org_dept)
+                    .size(12)
+                    .color(p.text_muted)
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .shaping(text::Shaping::Advanced),
+            );
         }
 
-        row![
+        let edit_toggle_btn = button(
+            row![
+                icons::icon(
+                    if form.editing {
+                        icons::chevron_up()
+                    } else {
+                        icons::edit_pencil()
+                    },
+                    13.0,
+                    p.text_primary,
+                ),
+                text(profile_edit_button_label(lang, form.editing))
+                    .size(12)
+                    .font(theme::font_semibold())
+                    .color(p.text_primary)
+                    .shaping(text::Shaping::Advanced),
+            ]
+            .spacing(6)
+            .align_y(Alignment::Center),
+        )
+        .padding([6, 12])
+        .style(if form.editing {
+            theme::ghost_button
+        } else {
+            theme::secondary_button
+        })
+        .on_press(UiMessage::MyProfileToggleEdit);
+
+        let summary_row = row![
             avatar_widget(state, me.account_id, &me.name, &me.avatar_url, 46.0),
             details,
+            edit_toggle_btn,
         ]
         .spacing(12)
         .align_y(Alignment::Center)
-        .into()
+        .width(Length::Fill);
+
+        let mut profile_col = column![].spacing(10).width(Length::Fill);
+
+        // Optional cover banner preview strip (56px rounded Cover + Linear filtering)
+        let cover_url = form.cover_image_url.trim();
+        if !cover_url.is_empty() {
+            if let Some(cover_handle) = state.media_handle(cover_url) {
+                profile_col = profile_col.push(
+                    container(
+                        image(cover_handle.clone())
+                            .width(Length::Fill)
+                            .height(Length::Fixed(56.0))
+                            .content_fit(ContentFit::Cover)
+                            .filter_method(image::FilterMethod::Linear)
+                            .border_radius(6.0),
+                    )
+                    .width(Length::Fill)
+                    .height(Length::Fixed(56.0))
+                    .clip(true),
+                );
+            }
+        }
+
+        profile_col = profile_col.push(summary_row);
+
+        // Inline Web-Parity Edit My Profile form when expanded
+        if form.editing {
+            profile_col = profile_col
+                .push(rule::horizontal(1).style(theme::subtle_rule))
+                .push(render_my_profile_editor(state, me, form, p, s, lang));
+        }
+
+        profile_col.into()
     } else {
         row![
             icons::icon(icons::user(), 24.0, p.text_muted),
@@ -4860,7 +4961,7 @@ fn account_and_updates_section<'a>(
         .on_press(UiMessage::StartLogin),
         button(
             row![
-                icons::icon(icons::logout(), 14.0, Color::WHITE),
+                icons::icon(icons::logout(), 14.0, theme::contrast_text_for(p.danger)),
                 text(s.logout).size(12).font(theme::font_semibold()),
             ]
             .spacing(6)
@@ -4874,7 +4975,7 @@ fn account_and_updates_section<'a>(
 
     let account_card = container(
         column![
-            profile_row,
+            profile_block,
             rule::horizontal(1).style(theme::subtle_rule),
             row![
                 text(format!("{}: ", s.login_host_label))
@@ -4966,6 +5067,1184 @@ fn account_and_updates_section<'a>(
     .spacing(14)
     .width(Length::Fill)
     .into()
+}
+
+fn render_my_profile_editor<'a>(
+    state: &'a NativeAppState,
+    me: &'a crate::ui::state::UserProfile,
+    form: &'a MyProfileFormState,
+    p: &ChatworkPalette,
+    s: &'static Strings,
+    lang: Language,
+) -> Element<'a, UiMessage> {
+    let spin = state.animation_spin_radians();
+
+    // Top bar: title + loading spinner + Refresh button
+    let mut editor_top = row![
+        text(profile_editor_subtitle(lang))
+            .size(13)
+            .font(theme::font_semibold())
+            .color(p.text_primary)
+            .shaping(text::Shaping::Advanced),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    if form.loading {
+        editor_top = editor_top.push(
+            row![
+                icons::icon_rotated(icons::refresh(), 13.0, p.accent_primary, spin),
+                text(s.loading)
+                    .size(11)
+                    .color(p.text_secondary)
+                    .shaping(text::Shaping::Advanced),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        );
+    }
+
+    let mut reload_icon_btn = button(if form.loading {
+        icons::icon_rotated(icons::refresh(), 13.5, p.text_secondary, spin)
+    } else {
+        icons::icon(icons::refresh(), 13.5, p.text_secondary)
+    })
+    .padding(5)
+    .style(theme::ghost_button);
+    if !form.loading {
+        reload_icon_btn = reload_icon_btn.on_press(UiMessage::MyProfileLoadRequested);
+    }
+
+    editor_top = editor_top.push(space::horizontal()).push(tooltip(
+        reload_icon_btn,
+        container(text(s.refresh).size(11))
+            .padding([4, 8])
+            .style(theme::tooltip_box),
+        tooltip::Position::Top,
+    ));
+
+    // -------------------------------------------------------------------------
+    // Avatar & Cover Upload Strip (no Delete button — matches live Chatwork Web)
+    // -------------------------------------------------------------------------
+    let avatar_btn_label = if form.uploading_avatar {
+        profile_uploading_label(lang)
+    } else {
+        profile_change_avatar_label(lang)
+    };
+    let mut pick_avatar_btn = button(
+        row![
+            if form.uploading_avatar {
+                icons::icon_rotated(icons::refresh(), 13.0, p.text_primary, spin)
+            } else {
+                icons::icon(icons::upload(), 13.0, p.text_primary)
+            },
+            text(avatar_btn_label)
+                .size(12)
+                .font(theme::font_semibold())
+                .color(p.text_primary)
+                .shaping(text::Shaping::Advanced),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([6, 10])
+    .style(theme::secondary_button);
+    if !form.uploading_avatar {
+        pick_avatar_btn = pick_avatar_btn.on_press(UiMessage::MyProfilePickAvatar);
+    }
+
+    let avatar_strip = row![
+        avatar_widget(state, me.account_id, &me.name, &me.avatar_url, 52.0),
+        column![
+            text(profile_avatar_title(lang))
+                .size(12)
+                .font(theme::font_semibold())
+                .color(p.text_primary)
+                .shaping(text::Shaping::Advanced),
+            text("JPG / PNG / GIF ≤ 5 MB")
+                .size(11)
+                .color(p.text_muted),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+        pick_avatar_btn,
+        privacy_scope_pill(
+            form.privacy.avatar,
+            UiMessage::MyProfileAvatarPrivacyChanged(next_privacy_scope(form.privacy.avatar)),
+            p,
+            lang,
+        ),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    let cover_thumb: Element<'a, UiMessage> = {
+        let cover_url = form.cover_image_url.trim();
+        if !cover_url.is_empty() {
+            if let Some(handle) = state.media_handle(cover_url) {
+                container(
+                    image(handle.clone())
+                        .width(Length::Fixed(72.0))
+                        .height(Length::Fixed(28.0))
+                        .content_fit(ContentFit::Cover)
+                        .filter_method(image::FilterMethod::Linear)
+                        .border_radius(4.0),
+                )
+                .width(Length::Fixed(72.0))
+                .height(Length::Fixed(28.0))
+                .clip(true)
+                .into()
+            } else {
+                cover_placeholder_thumb(p)
+            }
+        } else {
+            cover_placeholder_thumb(p)
+        }
+    };
+
+    let cover_btn_label = if form.uploading_cover {
+        profile_uploading_label(lang)
+    } else {
+        profile_change_cover_label(lang)
+    };
+    let mut pick_cover_btn = button(
+        row![
+            if form.uploading_cover {
+                icons::icon_rotated(icons::refresh(), 13.0, p.text_primary, spin)
+            } else {
+                icons::icon(icons::upload(), 13.0, p.text_primary)
+            },
+            text(cover_btn_label)
+                .size(12)
+                .font(theme::font_semibold())
+                .color(p.text_primary)
+                .shaping(text::Shaping::Advanced),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([6, 10])
+    .style(theme::secondary_button);
+    if !form.uploading_cover {
+        pick_cover_btn = pick_cover_btn.on_press(UiMessage::MyProfilePickCover);
+    }
+
+    let cover_strip = row![
+        cover_thumb,
+        column![
+            text(profile_cover_title(lang))
+                .size(12)
+                .font(theme::font_semibold())
+                .color(p.text_primary)
+                .shaping(text::Shaping::Advanced),
+            text("800×250 · ≤ 5 MB").size(11).color(p.text_muted),
+        ]
+        .spacing(2)
+        .width(Length::Fill),
+        pick_cover_btn,
+        privacy_scope_pill(
+            form.privacy.cover,
+            UiMessage::MyProfileCoverPrivacyChanged(next_privacy_scope(form.privacy.cover)),
+            p,
+            lang,
+        ),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    let media_card = container(
+        column![
+            avatar_strip,
+            rule::horizontal(1).style(theme::subtle_rule),
+            cover_strip,
+        ]
+        .spacing(10)
+        .width(Length::Fill),
+    )
+    .padding([10, 12])
+    .width(Length::Fill)
+    .style(theme::subtle_card);
+
+    // -------------------------------------------------------------------------
+    // Basic Info & Search
+    // -------------------------------------------------------------------------
+    let name_editable = form.is_editable("name");
+    let name_len = form.name.chars().count();
+    let name_row = profile_basic_field_row(
+        profile_field_name_label(lang),
+        true,
+        &form.name,
+        profile_field_name_placeholder(lang),
+        ProfileField::Name,
+        name_editable,
+        Some((name_len, MAX_PROFILE_NAME_CHARS)),
+        p,
+        lang,
+    );
+
+    let cwid_editable = form.is_editable("cwid");
+    let cwid_len = form.chatwork_id.chars().count();
+    let mut cwid_input = text_input("example_id", &form.chatwork_id)
+        .padding([6, 10])
+        .size(12)
+        .width(Length::Fill)
+        .style(theme::form_input);
+    if cwid_editable {
+        cwid_input = cwid_input
+            .on_input(|v| UiMessage::MyProfileFieldChanged(ProfileField::ChatworkId, v));
+    }
+
+    let can_check_cwid =
+        cwid_editable && !form.checking_cwid && !form.chatwork_id.trim().is_empty();
+    let mut check_cwid_btn = button(
+        row![
+            if form.checking_cwid {
+                icons::icon_rotated(icons::refresh(), 12.5, p.text_primary, spin)
+            } else {
+                icons::icon(icons::search(), 12.5, p.text_primary)
+            },
+            text(profile_check_cwid_label(lang))
+                .size(12)
+                .font(theme::font_semibold())
+                .color(p.text_primary)
+                .shaping(text::Shaping::Advanced),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([6, 10])
+    .style(theme::secondary_button);
+    if can_check_cwid {
+        check_cwid_btn = check_cwid_btn.on_press(UiMessage::MyProfileCheckChatworkId);
+    }
+
+    let mut cwid_header = row![
+        text("Chatwork ID")
+            .size(12)
+            .font(theme::font_semibold())
+            .color(p.text_secondary),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+    if !cwid_editable {
+        cwid_header = cwid_header.push(profile_locked_badge(p, lang));
+    }
+    cwid_header = cwid_header.push(space::horizontal()).push(
+        text(format!("{cwid_len}/{MAX_CHATWORK_ID_CHARS}"))
+            .size(11)
+            .color(if cwid_len > MAX_CHATWORK_ID_CHARS {
+                p.danger
+            } else {
+                p.text_muted
+            }),
+    );
+
+    let mut cwid_col = column![
+        cwid_header,
+        row![cwid_input, check_cwid_btn]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+    ]
+    .spacing(4)
+    .width(Length::Fill);
+
+    if let Some(available) = form.cwid_available {
+        let (icon_h, color, msg) = if available {
+            (
+                icons::check(),
+                p.success,
+                profile_cwid_status_label(lang, true),
+            )
+        } else {
+            (
+                icons::alert(),
+                p.danger,
+                profile_cwid_status_label(lang, false),
+            )
+        };
+        cwid_col = cwid_col.push(
+            row![
+                icons::icon(icon_h, 12.0, color),
+                text(msg)
+                    .size(11)
+                    .font(theme::font_semibold())
+                    .color(color)
+                    .shaping(text::Shaping::Advanced),
+            ]
+            .spacing(5)
+            .align_y(Alignment::Center),
+        );
+    }
+
+    let allow_search_row = setting_row(
+        profile_allow_search_label(lang),
+        Some(profile_allow_search_hint(lang)),
+        toggler(form.allow_search)
+            .on_toggle(UiMessage::MyProfileAllowSearchToggled)
+            .size(18),
+        p,
+    );
+
+    // -------------------------------------------------------------------------
+    // Organization & Work
+    // -------------------------------------------------------------------------
+    let org_section = column![
+        profile_subsection_heading(profile_section_org_title(lang), p),
+        profile_scoped_field_row(
+            profile_field_org_label(lang),
+            &form.organization_name,
+            "",
+            ProfileField::OrganizationName,
+            ProfilePrivacyField::OrganizationName,
+            form.privacy.organization_name,
+            form.is_editable("orgname"),
+            MAX_ORGANIZATION_NAME_CHARS,
+            p,
+            lang,
+        ),
+        profile_scoped_field_row(
+            profile_field_dept_label(lang),
+            &form.department,
+            "",
+            ProfileField::Department,
+            ProfilePrivacyField::Department,
+            form.privacy.department,
+            form.is_editable("department"),
+            MAX_PROFILE_FIELD_CHARS,
+            p,
+            lang,
+        ),
+        profile_scoped_field_row(
+            profile_field_title_label(lang),
+            &form.title,
+            "",
+            ProfileField::Title,
+            ProfilePrivacyField::Title,
+            form.privacy.title,
+            form.is_editable("title"),
+            MAX_PROFILE_FIELD_CHARS,
+            p,
+            lang,
+        ),
+    ]
+    .spacing(8)
+    .width(Length::Fill);
+
+    // -------------------------------------------------------------------------
+    // Contact & Links
+    // -------------------------------------------------------------------------
+    let contact_section = column![
+        profile_subsection_heading(profile_section_contact_title(lang), p),
+        profile_scoped_field_row(
+            profile_field_address_label(lang),
+            &form.address,
+            "",
+            ProfileField::Address,
+            ProfilePrivacyField::Address,
+            form.privacy.address,
+            form.is_editable("address"),
+            MAX_PROFILE_FIELD_CHARS,
+            p,
+            lang,
+        ),
+        profile_scoped_field_row(
+            "URL",
+            &form.url,
+            "https://...",
+            ProfileField::Url,
+            ProfilePrivacyField::Url,
+            form.privacy.url,
+            form.is_editable("url"),
+            MAX_PROFILE_FIELD_CHARS,
+            p,
+            lang,
+        ),
+        profile_scoped_field_row(
+            "Email",
+            &form.mail,
+            "name@example.com",
+            ProfileField::Mail,
+            ProfilePrivacyField::Mail,
+            form.privacy.mail,
+            form.is_editable("email"),
+            MAX_PROFILE_FIELD_CHARS,
+            p,
+            lang,
+        ),
+        profile_scoped_field_row(
+            profile_field_tel_org_label(lang),
+            &form.tel_organization,
+            "",
+            ProfileField::TelOrganization,
+            ProfilePrivacyField::TelOrganization,
+            form.privacy.tel_organization,
+            form.is_editable("tel_organization"),
+            MAX_PROFILE_FIELD_CHARS,
+            p,
+            lang,
+        ),
+        profile_scoped_field_row(
+            profile_field_tel_ext_label(lang),
+            &form.tel_extension,
+            "",
+            ProfileField::TelExtension,
+            ProfilePrivacyField::TelExtension,
+            form.privacy.tel_extension,
+            form.is_editable("tel_extension"),
+            MAX_PROFILE_FIELD_CHARS,
+            p,
+            lang,
+        ),
+        profile_scoped_field_row(
+            profile_field_tel_mobile_label(lang),
+            &form.tel_mobile,
+            "",
+            ProfileField::TelMobile,
+            ProfilePrivacyField::TelMobile,
+            form.privacy.tel_mobile,
+            form.is_editable("tel_mobile"),
+            MAX_PROFILE_FIELD_CHARS,
+            p,
+            lang,
+        ),
+    ]
+    .spacing(8)
+    .width(Length::Fill);
+
+    // -------------------------------------------------------------------------
+    // Social Accounts
+    // -------------------------------------------------------------------------
+    let social_section = column![
+        profile_subsection_heading(profile_section_social_title(lang), p),
+        profile_scoped_field_row(
+            "Facebook",
+            &form.facebook,
+            "",
+            ProfileField::Facebook,
+            ProfilePrivacyField::Facebook,
+            form.privacy.facebook,
+            form.is_editable("facebook"),
+            MAX_PROFILE_FIELD_CHARS,
+            p,
+            lang,
+        ),
+        profile_scoped_field_row(
+            "Twitter / X",
+            &form.twitter,
+            "",
+            ProfileField::Twitter,
+            ProfilePrivacyField::Twitter,
+            form.privacy.twitter,
+            form.is_editable("twitter"),
+            MAX_PROFILE_FIELD_CHARS,
+            p,
+            lang,
+        ),
+        profile_scoped_field_row(
+            "Skype",
+            &form.skype,
+            "",
+            ProfileField::Skype,
+            ProfilePrivacyField::Skype,
+            form.privacy.skype,
+            form.is_editable("skype"),
+            MAX_PROFILE_FIELD_CHARS,
+            p,
+            lang,
+        ),
+    ]
+    .spacing(8)
+    .width(Length::Fill);
+
+    // -------------------------------------------------------------------------
+    // Introduction / About
+    // -------------------------------------------------------------------------
+    let intro_editable = form.is_editable("introduction");
+    let intro_len = state.my_profile_intro_editor.text().chars().count();
+    let mut intro_header = row![
+        text(profile_field_intro_label(lang))
+            .size(12)
+            .font(theme::font_semibold())
+            .color(p.text_secondary)
+            .shaping(text::Shaping::Advanced),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    if !intro_editable {
+        intro_header = intro_header.push(profile_locked_badge(p, lang));
+    }
+
+    intro_header = intro_header
+        .push(space::horizontal())
+        .push(
+            text(format!("{intro_len}/{MAX_PROFILE_INTRODUCTION_CHARS}"))
+                .size(11)
+                .color(if intro_len > MAX_PROFILE_INTRODUCTION_CHARS {
+                    p.danger
+                } else {
+                    p.text_muted
+                }),
+        )
+        .push(privacy_scope_pill(
+            form.privacy.introduction,
+            UiMessage::MyProfilePrivacyChanged(
+                ProfilePrivacyField::Introduction,
+                next_privacy_scope(form.privacy.introduction),
+            ),
+            p,
+            lang,
+        ));
+
+    let mut intro_editor = text_editor(&state.my_profile_intro_editor)
+        .placeholder(profile_field_intro_placeholder(lang))
+        .height(Length::Fixed(88.0))
+        .padding(8)
+        .size(13)
+        .style(theme::composer_editor);
+    if intro_editable {
+        intro_editor = intro_editor.on_action(UiMessage::MyProfileIntroAction);
+    }
+
+    let intro_section = column![intro_header, intro_editor]
+        .spacing(6)
+        .width(Length::Fill);
+
+    // -------------------------------------------------------------------------
+    // Assemble form + Feedback banners + Action row
+    // -------------------------------------------------------------------------
+    let mut form_col = column![
+        editor_top,
+        media_card,
+        profile_subsection_heading(profile_section_basic_title(lang), p),
+        name_row,
+        cwid_col,
+        allow_search_row,
+        rule::horizontal(1).style(theme::subtle_rule),
+        org_section,
+        rule::horizontal(1).style(theme::subtle_rule),
+        contact_section,
+        rule::horizontal(1).style(theme::subtle_rule),
+        social_section,
+        rule::horizontal(1).style(theme::subtle_rule),
+        intro_section,
+    ]
+    .spacing(10)
+    .width(Length::Fill);
+
+    if let Some(err) = &form.error {
+        form_col = form_col.push(
+            container(
+                row![
+                    icons::icon(icons::alert(), 14.0, p.danger),
+                    text(err.as_str())
+                        .size(12)
+                        .color(p.danger)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .shaping(text::Shaping::Advanced),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
+            )
+            .padding([8, 10])
+            .width(Length::Fill)
+            .style(theme::danger_banner),
+        );
+    }
+
+    if let Some(ok_msg) = &form.status {
+        let ok_fg = p.success;
+        let ok_bg = Color { a: 0.14, ..ok_fg };
+        let ok_border = Color { a: 0.50, ..ok_fg };
+        form_col = form_col.push(
+            container(
+                row![
+                    icons::icon(icons::check(), 14.0, ok_fg),
+                    text(ok_msg.as_str())
+                        .size(12)
+                        .font(theme::font_semibold())
+                        .color(ok_fg)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .shaping(text::Shaping::Advanced),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center),
+            )
+            .padding([8, 10])
+            .width(Length::Fill)
+            .style(move |_theme: &iced::Theme| container::Style {
+                background: Some(Background::Color(ok_bg)),
+                text_color: Some(ok_fg),
+                border: Border {
+                    color: ok_border,
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            }),
+        );
+    }
+
+    let can_save = !form.saving && !form.loading;
+    let save_label = if form.saving {
+        profile_saving_label(lang)
+    } else {
+        profile_save_button_label(lang)
+    };
+    let mut save_btn = button(
+        row![
+            if form.saving {
+                icons::icon_rotated(icons::refresh(), 14.0, p.text_on_accent, spin)
+            } else {
+                icons::icon(icons::check(), 14.0, p.text_on_accent)
+            },
+            text(save_label)
+                .size(12)
+                .font(theme::font_semibold())
+                .color(p.text_on_accent)
+                .shaping(text::Shaping::Advanced),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .padding([7, 14])
+    .style(theme::primary_button);
+    if can_save {
+        save_btn = save_btn.on_press(UiMessage::MyProfileSaveRequested);
+    }
+
+    let mut reload_btn = button(
+        row![
+            icons::icon(icons::refresh(), 13.0, p.text_primary),
+            text(profile_reload_button_label(lang))
+                .size(12)
+                .font(theme::font_semibold())
+                .color(p.text_primary)
+                .shaping(text::Shaping::Advanced),
+        ]
+        .spacing(5)
+        .align_y(Alignment::Center),
+    )
+    .padding([7, 12])
+    .style(theme::secondary_button);
+    if !form.loading {
+        reload_btn = reload_btn.on_press(UiMessage::MyProfileLoadRequested);
+    }
+
+    let close_editor_btn = button(
+        text(s.close)
+            .size(12)
+            .color(p.text_secondary)
+            .shaping(text::Shaping::Advanced),
+    )
+    .padding([7, 12])
+    .style(theme::ghost_button)
+    .on_press(UiMessage::MyProfileToggleEdit);
+
+    form_col = form_col.push(
+        row![save_btn, reload_btn, space::horizontal(), close_editor_btn]
+            .spacing(8)
+            .align_y(Alignment::Center)
+            .width(Length::Fill),
+    );
+
+    form_col.into()
+}
+
+fn cover_placeholder_thumb<'a>(p: &ChatworkPalette) -> Element<'a, UiMessage> {
+    container(icons::icon(icons::image_file(), 14.0, p.text_muted))
+        .width(Length::Fixed(72.0))
+        .height(Length::Fixed(28.0))
+        .center_x(Length::Fixed(72.0))
+        .center_y(Length::Fixed(28.0))
+        .style(theme::card)
+        .into()
+}
+
+fn profile_subsection_heading<'a>(
+    label: &'static str,
+    p: &ChatworkPalette,
+) -> Element<'a, UiMessage> {
+    text(label)
+        .size(12)
+        .font(theme::font_bold())
+        .color(p.text_primary)
+        .shaping(text::Shaping::Advanced)
+        .into()
+}
+
+fn profile_locked_badge<'a>(p: &ChatworkPalette, lang: Language) -> Element<'a, UiMessage> {
+    container(
+        row![
+            icons::icon(icons::lock(), 10.5, p.text_muted),
+            text(profile_org_locked_label(lang))
+                .size(10)
+                .color(p.text_muted)
+                .shaping(text::Shaping::Advanced),
+        ]
+        .spacing(4)
+        .align_y(Alignment::Center),
+    )
+    .padding([1, 6])
+    .style(theme::muted_badge)
+    .into()
+}
+
+fn next_privacy_scope(scope: ProfilePrivacyScope) -> ProfilePrivacyScope {
+    match scope {
+        ProfilePrivacyScope::Public => ProfilePrivacyScope::Contact,
+        ProfilePrivacyScope::Contact => ProfilePrivacyScope::Public,
+    }
+}
+
+fn privacy_scope_label(lang: Language, scope: ProfilePrivacyScope) -> &'static str {
+    match (lang, scope) {
+        (Language::Vi, ProfilePrivacyScope::Public) => "Công khai",
+        (Language::Vi, ProfilePrivacyScope::Contact) => "Chỉ danh bạ",
+        (Language::Ja, ProfilePrivacyScope::Public) => "公開",
+        (Language::Ja, ProfilePrivacyScope::Contact) => "コンタクトのみ",
+        (Language::En, ProfilePrivacyScope::Public) => "Public",
+        (Language::En, ProfilePrivacyScope::Contact) => "Contacts",
+    }
+}
+
+fn privacy_scope_tooltip(lang: Language, scope: ProfilePrivacyScope) -> &'static str {
+    match (lang, scope) {
+        (Language::Vi, ProfilePrivacyScope::Public) => {
+            "Đang công khai — nhấn để đổi sang Chỉ danh bạ"
+        }
+        (Language::Vi, ProfilePrivacyScope::Contact) => {
+            "Chỉ hiển thị với danh bạ — nhấn để đổi sang Công khai"
+        }
+        (Language::Ja, ProfilePrivacyScope::Public) => {
+            "公開中 — クリックでコンタクトのみに変更"
+        }
+        (Language::Ja, ProfilePrivacyScope::Contact) => {
+            "コンタクトのみ — クリックで公開に変更"
+        }
+        (Language::En, ProfilePrivacyScope::Public) => {
+            "Public — click to restrict to Contacts only"
+        }
+        (Language::En, ProfilePrivacyScope::Contact) => {
+            "Contacts only — click to make Public"
+        }
+    }
+}
+
+fn privacy_scope_pill<'a>(
+    scope: ProfilePrivacyScope,
+    msg: UiMessage,
+    p: &ChatworkPalette,
+    lang: Language,
+) -> Element<'a, UiMessage> {
+    let is_public = scope == ProfilePrivacyScope::Public;
+    let fg = if is_public {
+        p.text_on_accent
+    } else {
+        p.text_secondary
+    };
+    tooltip(
+        button(
+            text(privacy_scope_label(lang, scope))
+                .size(11)
+                .font(if is_public {
+                    theme::font_semibold()
+                } else {
+                    theme::active_ui_font()
+                })
+                .color(fg)
+                .shaping(text::Shaping::Advanced),
+        )
+        .padding([4, 9])
+        .style(theme::filter_pill_button(is_public))
+        .on_press(msg),
+        container(
+            text(privacy_scope_tooltip(lang, scope))
+                .size(11)
+                .shaping(text::Shaping::Advanced),
+        )
+        .padding([4, 8])
+        .style(theme::tooltip_box),
+        tooltip::Position::Top,
+    )
+    .into()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn profile_basic_field_row<'a>(
+    label: &'static str,
+    required: bool,
+    value: &'a str,
+    placeholder: &'static str,
+    field: ProfileField,
+    editable: bool,
+    limit: Option<(usize, usize)>,
+    p: &ChatworkPalette,
+    lang: Language,
+) -> Element<'a, UiMessage> {
+    let mut header = row![
+        text(label)
+            .size(12)
+            .font(theme::font_semibold())
+            .color(p.text_secondary)
+            .shaping(text::Shaping::Advanced),
+    ]
+    .spacing(5)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    if required {
+        header = header.push(text("*").size(12).font(theme::font_bold()).color(p.danger));
+    }
+    if !editable {
+        header = header.push(profile_locked_badge(p, lang));
+    }
+    if let Some((cur, max)) = limit {
+        header = header.push(space::horizontal()).push(
+            text(format!("{cur}/{max}"))
+                .size(11)
+                .color(if cur > max { p.danger } else { p.text_muted }),
+        );
+    }
+
+    let mut input = text_input(placeholder, value)
+        .padding([6, 10])
+        .size(12)
+        .width(Length::Fill)
+        .style(theme::form_input);
+    if editable {
+        input = input.on_input(move |v| UiMessage::MyProfileFieldChanged(field, v));
+    }
+
+    column![header, input]
+        .spacing(4)
+        .width(Length::Fill)
+        .into()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn profile_scoped_field_row<'a>(
+    label: &'static str,
+    value: &'a str,
+    placeholder: &'static str,
+    field: ProfileField,
+    privacy_field: ProfilePrivacyField,
+    scope: ProfilePrivacyScope,
+    editable: bool,
+    max_chars: usize,
+    p: &ChatworkPalette,
+    lang: Language,
+) -> Element<'a, UiMessage> {
+    let cur_len = value.chars().count();
+    let mut header = row![
+        text(label)
+            .size(12)
+            .font(theme::font_semibold())
+            .color(p.text_secondary)
+            .shaping(text::Shaping::Advanced),
+    ]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    if !editable {
+        header = header.push(profile_locked_badge(p, lang));
+    }
+    if cur_len > (max_chars * 4) / 5 {
+        header = header.push(space::horizontal()).push(
+            text(format!("{cur_len}/{max_chars}"))
+                .size(11)
+                .color(if cur_len > max_chars {
+                    p.danger
+                } else {
+                    p.text_muted
+                }),
+        );
+    }
+
+    let mut input = text_input(placeholder, value)
+        .padding([6, 10])
+        .size(12)
+        .width(Length::Fill)
+        .style(theme::form_input);
+    if editable {
+        input = input.on_input(move |v| UiMessage::MyProfileFieldChanged(field, v));
+    }
+
+    let input_row = row![
+        input,
+        privacy_scope_pill(
+            scope,
+            UiMessage::MyProfilePrivacyChanged(privacy_field, next_privacy_scope(scope)),
+            p,
+            lang,
+        ),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center)
+    .width(Length::Fill);
+
+    column![header, input_row]
+        .spacing(4)
+        .width(Length::Fill)
+        .into()
+}
+
+fn profile_edit_button_label(lang: Language, editing: bool) -> &'static str {
+    if editing {
+        match lang {
+            Language::Vi => "Thu gọn",
+            Language::Ja => "閉じる",
+            Language::En => "Close",
+        }
+    } else {
+        match lang {
+            Language::Vi => "Chỉnh sửa hồ sơ",
+            Language::Ja => "プロフィール編集",
+            Language::En => "Edit Profile",
+        }
+    }
+}
+
+fn profile_editor_subtitle(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Cập nhật hồ sơ cá nhân (Chatwork)",
+        Language::Ja => "プロフィール設定（Chatwork Web 同期）",
+        Language::En => "Edit My Profile (Chatwork)",
+    }
+}
+
+fn profile_avatar_title(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Ảnh đại diện",
+        Language::Ja => "プロフィール画像",
+        Language::En => "Profile Avatar",
+    }
+}
+
+fn profile_cover_title(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Ảnh bìa hồ sơ",
+        Language::Ja => "カバー画像",
+        Language::En => "Cover Image",
+    }
+}
+
+fn profile_change_avatar_label(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Đổi ảnh",
+        Language::Ja => "画像を変更",
+        Language::En => "Change Avatar",
+    }
+}
+
+fn profile_change_cover_label(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Đổi ảnh bìa",
+        Language::Ja => "カバー変更",
+        Language::En => "Change Cover",
+    }
+}
+
+fn profile_uploading_label(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Đang tải lên…",
+        Language::Ja => "アップロード中…",
+        Language::En => "Uploading…",
+    }
+}
+
+fn profile_section_basic_title(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Thông tin cơ bản & Tìm kiếm",
+        Language::Ja => "基本情報・検索設定",
+        Language::En => "Basic Info & Search",
+    }
+}
+
+fn profile_section_org_title(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Tổ chức & Công việc",
+        Language::Ja => "組織・所属",
+        Language::En => "Organization & Work",
+    }
+}
+
+fn profile_section_contact_title(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Liên hệ & Liên kết",
+        Language::Ja => "連絡先・リンク",
+        Language::En => "Contact & Links",
+    }
+}
+
+fn profile_section_social_title(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Tài khoản mạng xã hội",
+        Language::Ja => "SNSアカウント",
+        Language::En => "Social Accounts",
+    }
+}
+
+fn profile_field_name_label(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Tên hiển thị",
+        Language::Ja => "表示名",
+        Language::En => "Display Name",
+    }
+}
+
+fn profile_field_name_placeholder(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Nhập tên hiển thị của bạn…",
+        Language::Ja => "表示名を入力…",
+        Language::En => "Enter your display name…",
+    }
+}
+
+fn profile_check_cwid_label(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Kiểm tra",
+        Language::Ja => "確認",
+        Language::En => "Check",
+    }
+}
+
+fn profile_cwid_status_label(lang: Language, available: bool) -> &'static str {
+    match (lang, available) {
+        (Language::Vi, true) => "Chatwork ID khả dụng",
+        (Language::Vi, false) => "Chatwork ID này đã được sử dụng",
+        (Language::Ja, true) => "この Chatwork ID は利用可能です",
+        (Language::Ja, false) => "この Chatwork ID はすでに使用されています",
+        (Language::En, true) => "Chatwork ID is available",
+        (Language::En, false) => "Chatwork ID is already taken",
+    }
+}
+
+fn profile_allow_search_label(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Cho phép tìm thấy tôi qua tìm kiếm",
+        Language::Ja => "ユーザー検索での表示を許可",
+        Language::En => "Allow people to find me by search",
+    }
+}
+
+fn profile_allow_search_hint(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Người dùng khác có thể tìm theo tên, email hoặc Chatwork ID.",
+        Language::Ja => "他のユーザーが名前・メール・Chatwork ID で検索できるようになります。",
+        Language::En => "Others can find your account by name, email, or Chatwork ID.",
+    }
+}
+
+fn profile_field_org_label(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Tổ chức / Công ty",
+        Language::Ja => "組織名",
+        Language::En => "Organization",
+    }
+}
+
+fn profile_field_dept_label(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Phòng ban",
+        Language::Ja => "所属",
+        Language::En => "Department",
+    }
+}
+
+fn profile_field_title_label(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Chức danh",
+        Language::Ja => "役職",
+        Language::En => "Job Title",
+    }
+}
+
+fn profile_field_address_label(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Địa chỉ",
+        Language::Ja => "住所",
+        Language::En => "Address",
+    }
+}
+
+fn profile_field_tel_org_label(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Điện thoại công ty",
+        Language::Ja => "電話番号（勤務先）",
+        Language::En => "Work Phone",
+    }
+}
+
+fn profile_field_tel_ext_label(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Số máy lẻ (Ext)",
+        Language::Ja => "内線番号",
+        Language::En => "Extension",
+    }
+}
+
+fn profile_field_tel_mobile_label(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Di động",
+        Language::Ja => "携帯電話番号",
+        Language::En => "Mobile",
+    }
+}
+
+fn profile_field_intro_label(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Giới thiệu bản thân",
+        Language::Ja => "自己紹介",
+        Language::En => "Introduction",
+    }
+}
+
+fn profile_field_intro_placeholder(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Viết vài dòng giới thiệu về bạn…",
+        Language::Ja => "自己紹介を入力…",
+        Language::En => "Write a brief introduction about yourself…",
+    }
+}
+
+fn profile_org_locked_label(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Quản trị khóa",
+        Language::Ja => "管理者ロック",
+        Language::En => "Org locked",
+    }
+}
+
+fn profile_save_button_label(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Lưu hồ sơ",
+        Language::Ja => "プロフィールを保存",
+        Language::En => "Save Profile",
+    }
+}
+
+fn profile_saving_label(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Đang lưu…",
+        Language::Ja => "保存中…",
+        Language::En => "Saving…",
+    }
+}
+
+fn profile_reload_button_label(lang: Language) -> &'static str {
+    match lang {
+        Language::Vi => "Tải lại",
+        Language::Ja => "再読み込み",
+        Language::En => "Reload",
+    }
 }
 
 // =============================================================================
@@ -5188,19 +6467,21 @@ fn avatar_widget<'a>(
             .width(Length::Fixed(size))
             .height(Length::Fixed(size))
             .content_fit(ContentFit::Cover)
-            .border_radius(size / 2.0)
+            .filter_method(image::FilterMethod::Linear)
             .into()
     } else {
+        let bg = theme::avatar_color(id);
         container(
             text(theme::initials(name))
                 .size((size * 0.4).max(11.0))
-                .font(theme::font_bold()),
+                .font(theme::font_bold())
+                .color(theme::contrast_text_for(bg)),
         )
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .center_x(Length::Fixed(size))
         .center_y(Length::Fixed(size))
-        .style(theme::avatar_circle(theme::avatar_color(id)))
+        .style(theme::avatar_circle(bg))
         .into()
     }
 }
@@ -5515,6 +6796,25 @@ fn font_section_hint(lang: Language) -> &'static str {
     }
 }
 
+fn font_chatwork_web_desc(lang: Language) -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        match lang {
+            Language::Vi => "SF Pro · Giống bản Web",
+            Language::Ja => "SF Pro · Web版と同じ",
+            Language::En => "SF Pro · Web original",
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        match lang {
+            Language::Vi => "Segoe UI · Giống bản Web",
+            Language::Ja => "Segoe UI · Web版と同じ",
+            Language::En => "Segoe UI · Web original",
+        }
+    }
+}
+
 fn font_cascadia_mono_label(lang: Language) -> &'static str {
     match lang {
         Language::Vi => "Cascadia Mono (Mặc định)",
@@ -5573,9 +6873,9 @@ fn themes_gallery_title(lang: Language) -> &'static str {
 
 fn themes_gallery_hint(lang: Language) -> &'static str {
     match lang {
-        Language::Vi => "10 bộ giao diện chọn lọc áp dụng tức thì không cần khởi động lại ứng dụng.",
-        Language::Ja => "厳選された10種類のテーマを再起動なしで即座に適用できます。",
-        Language::En => "10 curated built-in themes applied live with zero restart.",
+        Language::Vi => "12 bộ giao diện chọn lọc áp dụng tức thì không cần khởi động lại ứng dụng.",
+        Language::Ja => "厳選された12種類のテーマを再起動なしで即座に適用できます。",
+        Language::En => "12 curated built-in themes applied live with zero restart.",
     }
 }
 
@@ -6715,7 +8015,7 @@ mod tests {
         assert!(s3.contains("gemini.google.com"));
 
         // Multiple Built-in Themes + External Theme Plugins UI helpers
-        assert_eq!(builtin_themes().len(), 10);
+        assert_eq!(builtin_themes().len(), 12);
         assert_eq!(theme_dark_light_badge(Language::Vi, true), "Tối");
         assert_eq!(theme_dark_light_badge(Language::Vi, false), "Sáng");
         assert_eq!(theme_dark_light_badge(Language::En, true), "Dark");
@@ -6763,5 +8063,32 @@ mod tests {
             &[sample_plugin.clone()],
             std::path::Path::new("C:/tmp/plugins")
         ));
+
+        // My Profile Settings UI helpers
+        assert_eq!(
+            next_privacy_scope(ProfilePrivacyScope::Public),
+            ProfilePrivacyScope::Contact
+        );
+        assert_eq!(
+            next_privacy_scope(ProfilePrivacyScope::Contact),
+            ProfilePrivacyScope::Public
+        );
+        for lang in [Language::Vi, Language::En, Language::Ja] {
+            assert_ne!(
+                privacy_scope_label(lang, ProfilePrivacyScope::Public),
+                privacy_scope_label(lang, ProfilePrivacyScope::Contact)
+            );
+            assert_ne!(
+                profile_edit_button_label(lang, false),
+                profile_edit_button_label(lang, true)
+            );
+            assert_ne!(
+                profile_cwid_status_label(lang, true),
+                profile_cwid_status_label(lang, false)
+            );
+            assert!(!profile_save_button_label(lang).is_empty());
+            assert!(!profile_org_locked_label(lang).is_empty());
+            assert!(!font_chatwork_web_desc(lang).is_empty());
+        }
     }
 }

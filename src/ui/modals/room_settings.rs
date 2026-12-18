@@ -219,13 +219,17 @@ fn general_tab<'a>(
     let room_avatar = if let Some(room) = existing_room {
         avatar_widget(state, room.room_id, &modal.name, &room.icon_url, 44.0)
     } else {
-        container(icons::icon(icons::group(), 22.0, iced::Color::WHITE))
-            .width(Length::Fixed(44.0))
-            .height(Length::Fixed(44.0))
-            .center_x(Length::Fixed(44.0))
-            .center_y(Length::Fixed(44.0))
-            .style(theme::avatar_circle(p.accent_primary))
-            .into()
+        container(icons::icon(
+            icons::group(),
+            22.0,
+            theme::contrast_text_for(p.accent_primary),
+        ))
+        .width(Length::Fixed(44.0))
+        .height(Length::Fixed(44.0))
+        .center_x(Length::Fixed(44.0))
+        .center_y(Length::Fixed(44.0))
+        .style(theme::avatar_circle(p.accent_primary))
+        .into()
     };
 
     let name_field = row![
@@ -787,7 +791,11 @@ fn danger_zone_tab<'a>(
                     row![
                         button(
                             row![
-                                icons::icon(icons::trash(), 14.0, iced::Color::WHITE),
+                                icons::icon(
+                                    icons::trash(),
+                                    14.0,
+                                    theme::contrast_text_for(p.danger),
+                                ),
                                 text(s.confirm).size(12).font(theme::font_semibold()),
                             ]
                             .spacing(6)
@@ -813,7 +821,11 @@ fn danger_zone_tab<'a>(
         card_col = card_col.push(
             button(
                 row![
-                    icons::icon(icons::trash(), 14.0, iced::Color::WHITE),
+                    icons::icon(
+                        icons::trash(),
+                        14.0,
+                        theme::contrast_text_for(p.danger),
+                    ),
                     text(action_title).size(12).font(theme::font_semibold()),
                 ]
                 .spacing(6)
@@ -992,19 +1004,21 @@ fn avatar_widget<'a>(
             .width(Length::Fixed(size))
             .height(Length::Fixed(size))
             .content_fit(ContentFit::Cover)
-            .border_radius(size / 2.0)
+            .filter_method(image::FilterMethod::Linear)
             .into()
     } else {
+        let bg = theme::avatar_color(id);
         container(
             text(theme::initials(name))
                 .size((size * 0.4).max(10.0))
-                .font(theme::font_bold()),
+                .font(theme::font_bold())
+                .color(theme::contrast_text_for(bg)),
         )
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .center_x(Length::Fixed(size))
         .center_y(Length::Fixed(size))
-        .style(theme::avatar_circle(theme::avatar_color(id)))
+        .style(theme::avatar_circle(bg))
         .into()
     }
 }

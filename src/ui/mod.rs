@@ -20,6 +20,7 @@ pub mod sidebar;
 pub mod state;
 pub mod theme;
 pub mod timeline;
+pub mod web_classic;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -50,12 +51,13 @@ use crate::api::mcp_server::{
 use crate::api::files::{self as api_files, MAX_MEDIA_PREVIEW_BYTES, MAX_OFFICE_PREVIEW_BYTES, MAX_TEXT_PREVIEW_BYTES};
 use crate::api::gateway::LoadChatResponse;
 use crate::api::models::{
-    candidate_avatar_urls, resolve_chatwork_asset_url, resolve_chatwork_room_icon_url, Account,
-    Bookmark, Category, Contact, ContactRequest, FileAttachment, InitLoadData, InviteLinkInfo,
-    Message, Reaction, Room, RoomMember as ApiRoomMember, RoomRole as ApiRoomRole,
-    RoomType as ApiRoomType, SearchResult, Task as ApiTask, TaskLimitType as ApiTaskLimitType,
-    TaskStatus as ApiTaskStatus,
+    candidate_avatar_urls, resolve_chatwork_asset_url, resolve_chatwork_cover_url,
+    resolve_chatwork_room_icon_url, Account, Bookmark, Category, Contact, ContactRequest,
+    FileAttachment, InitLoadData, InviteLinkInfo, Message, Reaction, Room,
+    RoomMember as ApiRoomMember, RoomRole as ApiRoomRole, RoomType as ApiRoomType, SearchResult,
+    Task as ApiTask, TaskLimitType as ApiTaskLimitType, TaskStatus as ApiTaskStatus,
 };
+use crate::api::profile as api_profile;
 use crate::api::rooms::{CreateGroupRoomRequest, LeaveOrDeleteAction, UpdateRoomSettingsRequest};
 use crate::api::sync::{RealtimeSyncHandle, SyncConfig, SyncEvent};
 use crate::api::{ApiError, ChatworkClient};
@@ -83,7 +85,7 @@ use crate::downloads::DownloadManager;
 use crate::save_dialog::SaveDialog;
 use crate::session::SessionBundle;
 use crate::storage::media_cache::{
-    decode_image_to_rgba_handle_with_max_dim, AVATAR_MAX_DECODED_DIMENSION,
+    decode_image_to_rgba_handle_with_max_dim, AnimatedMedia, MediaPurpose,
     FILE_PREVIEW_MAX_DECODED_DIMENSION, INLINE_THUMB_MAX_DECODED_DIMENSION,
 };
 use crate::storage::LocalStorage;
@@ -91,13 +93,14 @@ use crate::ui::state::{
     ActiveModal, AiAssistantState, AiResultEntry, AuthState, BookmarkItem, ChatMessage,
     ContactItem, ContactRequestItem, ContactsModalState, FileCategory, FileItem, FileManagerState,
     FilePreviewContent, FolderEditorMode, FolderEditorState, FolderRoomPickerFilter,
-    GlobalSearchModalState, InlineTranslation, McpToolEntry, MessagePreviewState, NativeAppState,
-    PendingAttachment, PreviewTarget, ProviderErrorDetail, ReactionItem, RoomFilter,
-    RoomInfoSection, RoomItem, RoomMember, RoomRole, RoomSettingsModalState, RoomSettingsMode,
-    RoomSettingsTab, RoomType, ScheduleMessageModalState, ScheduledListModalState, SearchHit,
-    SettingsModalState, SettingsTab, SidebarTab, SyncStatus, TaskEditorModalState,
-    TaskGroupMember, TaskItem, TaskLimitType, TaskStatus, TasksGlobalModalState, ToastKind,
-    ToolbarScope, TranslatePopoverState, UiMessage, UpdateModalState, UserProfile, XlsxSheetData,
+    GlobalSearchModalState, InlineTranslation, McpToolEntry, MemberActionModalState,
+    MessagePreviewState, MyProfileFormState, NativeAppState, PendingAttachment, PreviewTarget,
+    ProfileField, ProfilePrivacyField, ProviderErrorDetail, ReactionItem, RoomFilter, RoomInfoSection, RoomItem, RoomMember, RoomRole,
+    RoomSettingsModalState, RoomSettingsMode, RoomSettingsTab, RoomType, ScheduleMessageModalState,
+    ScheduledListModalState, SearchHit, SettingsModalState, SettingsTab, SidebarTab, SyncStatus,
+    TaskEditorModalState, TaskGroupMember, TaskItem, TaskLimitType, TaskStatus,
+    TasksGlobalModalState, ToastKind, ToolbarScope, TranslatePopoverState, UiMessage,
+    UpdateModalState, UserProfile, WebSidebarMode, XlsxSheetData,
 };
 
 // One-time bootstrap handoff slots for `iced::application` boot closure and `Subscription::run`.
@@ -107,6 +110,7 @@ static SYNC_RX_SLOT: OnceLock<StdMutex<Option<mpsc::UnboundedReceiver<SyncEvent>
     OnceLock::new();
 static MCP_BRIDGE_RX_SLOT: OnceLock<StdMutex<Option<mpsc::UnboundedReceiver<McpBridgeAction>>>> =
     OnceLock::new();
+static PUBLIC_ANIMATED_HTTP: OnceLock<reqwest::Client> = OnceLock::new();
 
 struct BootPayload {
     config: AppConfig,
@@ -143,6 +147,13 @@ enum AppMsg {
         result: Result<LoadChatResponse, ApiError>,
     },
     RoomMessagesJumpRaw {
+        room_id: u64,
+        target_message_id: String,
+        result: Result<LoadChatResponse, ApiError>,
+    },
+    /// Pre-navigation validation of a `#!rid...-mid` jump link via `load_chat_around`.
+    /// Only switches rooms when the target message actually exists; otherwise keeps user in current room.
+    JumpLinkValidated {
         room_id: u64,
         target_message_id: String,
         result: Result<LoadChatResponse, ApiError>,
@@ -336,6 +347,18 @@ enum AppMsg {
         slash_token: Option<String>,
         result: Result<crate::plugins::PluginActionOutcome, String>,
     },
+    /// Official Chatwork animated emoticon/reaction GIF fetch completion (`emo_*.gif`).
+    AnimatedEmoticonLoaded {
+        filename: String,
+        result: Result<AnimatedMedia, String>,
+    },
+    /// Animation frame tick (80ms, active ONLY while window is focused/visible and animations are active).
+    AnimationTick,
+    /// Full member profile fetch completion (`get_account_info.php?get_private_data=1`).
+    MemberProfileLoaded {
+        account_id: u64,
+        result: Result<Option<Account>, ApiError>,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -403,6 +426,8 @@ struct NativeApp {
     mcp_server_gen: Arc<AtomicU64>,
     /// Monotonic sequence counter for optimistic local pending message IDs (`pending-{rid}-{seq}`).
     next_pending_msg_seq: u64,
+    /// Official Chatwork animated emoticon/reaction filenames currently downloading.
+    animated_emoticons_inflight: HashSet<String>,
     /// Guards one-time deferred native macOS menu bar & tray initialization on `WindowOpened`
     /// (after `winit::EventLoop::run_app()` starts so winit does not overwrite `NSApp.mainMenu`).
     #[cfg(target_os = "macos")]
@@ -424,6 +449,10 @@ pub fn run_native_app(
     let icon_variant = config.icon_variant().as_str().to_string();
     let initial_font_preset = config.font_preset.clone();
     theme::set_active_font_preset(&initial_font_preset);
+    theme::set_chatwork_web_ui_mode(theme::theme_id_uses_web_ui(
+        &config.active_theme_id,
+        &[],
+    ));
 
     let (rgba, w, h) = crate::tray::load_window_icon_rgba_for_variant(&icon_variant);
     let window_icon = window::icon::from_rgba(rgba, w, h).ok();
@@ -453,9 +482,9 @@ pub fn run_native_app(
         .theme(NativeApp::theme)
         .subscription(NativeApp::subscription)
         .scale_factor(NativeApp::scale_factor)
-        .default_font(theme::ui_font_for_preset(&initial_font_preset))
+        .default_font(theme::active_ui_font())
         .window(win_settings)
-        .antialiasing(false)
+        .antialiasing(true)
         .run()
 }
 
@@ -505,13 +534,14 @@ impl NativeApp {
             state.custom_themes = custom_themes;
             state.theme_plugin_errors = theme_plugin_errors;
             let all_custom = state.all_available_custom_themes();
-            let (_eff_id, name, pal) = theme::resolve_theme_palette(
+            let (eff_id, name, pal) = theme::resolve_theme_palette(
                 &state.config.active_theme_id,
                 state.config.theme_mode,
                 state.system_is_dark,
                 &all_custom,
             );
             theme::set_active_theme(&name, pal);
+            theme::set_chatwork_web_ui_mode(theme::theme_id_uses_web_ui(&eff_id, &all_custom));
         }
         state.ai.api_keys = crate::session::load_ai_keys();
         state.scheduled_messages = scheduled::load_scheduled_messages();
@@ -581,6 +611,7 @@ impl NativeApp {
             mcp_server_handle_slot: Arc::new(StdMutex::new(None)),
             mcp_server_gen: Arc::new(AtomicU64::new(0)),
             next_pending_msg_seq: 1,
+            animated_emoticons_inflight: HashSet::new(),
             #[cfg(target_os = "macos")]
             macos_menu_tray_initialized: false,
         };
@@ -689,6 +720,15 @@ impl NativeApp {
             );
         }
 
+        if self.state.window_focused
+            && !self.window_hidden
+            && should_run_animation_tick_state(&self.state)
+        {
+            subs.push(
+                iced::time::every(Duration::from_millis(80)).map(|_| AppMsg::AnimationTick),
+            );
+        }
+
         Subscription::batch(subs)
     }
 
@@ -707,6 +747,8 @@ impl NativeApp {
 
         let base: Element<'_, UiMessage> = if !is_workspace {
             login_view::view(&self.state)
+        } else if theme::is_chatwork_web_ui_mode() {
+            web_classic::view(&self.state)
         } else {
             let p = theme::palette(self.state.is_dark());
 
@@ -746,19 +788,25 @@ impl NativeApp {
             .width(Length::Fill)
             .height(Length::Fill);
 
-            // Left splitter handle (resizable sidebar)
-            let left_splitter = mouse_area(
-                container(space().width(Length::Fixed(4.0)).height(Length::Fill))
-                    .width(Length::Fixed(4.0))
-                    .height(Length::Fill)
-                    .style(theme::splitter_handle),
-            )
-            .interaction(mouse::Interaction::ResizingHorizontally)
-            .on_press(UiMessage::StartResizeSidebar);
+            let mut workspace_row = row![].width(Length::Fill).height(Length::Fill);
 
-            let mut workspace_row = row![sidebar::view(&self.state), left_splitter, center_col]
-                .width(Length::Fill)
-                .height(Length::Fill);
+            // Collapsible Left Room Sidebar + splitter handle (supported across ALL themes)
+            if !self.state.web_sidebar_collapsed {
+                let left_splitter = mouse_area(
+                    container(space().width(Length::Fixed(4.0)).height(Length::Fill))
+                        .width(Length::Fixed(4.0))
+                        .height(Length::Fill)
+                        .style(theme::splitter_handle),
+                )
+                .interaction(mouse::Interaction::ResizingHorizontally)
+                .on_press(UiMessage::StartResizeSidebar);
+
+                workspace_row = workspace_row
+                    .push(sidebar::view(&self.state))
+                    .push(left_splitter);
+            }
+
+            workspace_row = workspace_row.push(center_col);
 
             // Collapsible Right Room Info panel + splitter handle
             if self.state.config.show_right_panel {
@@ -821,11 +869,13 @@ impl NativeApp {
             .align_x(alignment::Horizontal::Right);
 
         for toast in &self.state.toasts {
+            let is_error = toast.kind == ToastKind::Error;
+            let (_toast_bg, toast_fg, toast_close_fg) = theme::toast_colors(&p, is_error);
             let accent = match toast.kind {
-                ToastKind::Info => p.accent_primary,
-                ToastKind::Success => p.success,
-                ToastKind::Warning => p.warning,
-                ToastKind::Error => p.danger,
+                ToastKind::Info => theme::hex(0x60A5FA),
+                ToastKind::Success => theme::hex(0x34D399),
+                ToastKind::Warning => theme::hex(0xFBBF24),
+                ToastKind::Error => theme::hex(0xFECACA),
             };
             let card = container(
                 row![
@@ -836,12 +886,12 @@ impl NativeApp {
                             ..Default::default()
                         }),
                     text(&toast.message)
-                        .size(12.5)
-                        .color(p.text_primary)
+                        .size(13)
+                        .color(toast_fg)
                         .shaping(text::Shaping::Advanced),
-                    button(icons::icon(icons::close(), 12.0, p.text_secondary))
+                    button(icons::icon(icons::close(), 12.0, toast_close_fg))
                         .padding(3)
-                        .style(theme::ghost_button)
+                        .style(theme::toast_close_button(is_error))
                         .on_press(UiMessage::DismissToast(toast.id)),
                 ]
                 .spacing(10.0)
@@ -849,7 +899,7 @@ impl NativeApp {
             )
             .max_width(400.0)
             .padding([9, 12])
-            .style(theme::toast_card(toast.kind == ToastKind::Error));
+            .style(theme::toast_card(is_error));
 
             toast_col = toast_col.push(card);
         }
@@ -1007,6 +1057,11 @@ impl NativeApp {
                 target_message_id,
                 result,
             } => self.handle_room_messages_jump_raw(room_id, target_message_id, result),
+            AppMsg::JumpLinkValidated {
+                room_id,
+                target_message_id,
+                result,
+            } => self.handle_jump_link_validated(room_id, target_message_id, result),
             AppMsg::RoomMembersRaw { room_id, result } => {
                 self.members_fetch_inflight.remove(&room_id);
                 match result {
@@ -1577,15 +1632,43 @@ impl NativeApp {
                 }
             },
             AppMsg::GlobalSearchRaw(result) => {
+                let mut missing_accounts: Vec<u64> = Vec::new();
+                let mut avatar_urls: Vec<String> = Vec::new();
+                let mut seen_aids: HashSet<u64> = HashSet::new();
                 let mapped = result
                     .map(|items| {
-                        items
+                        let hits: Vec<SearchHit> = items
                             .into_iter()
                             .map(|hit| self.api_search_to_ui(hit))
-                            .collect()
+                            .collect();
+                        for hit in &hits {
+                            if hit.account_id > 0 && seen_aids.insert(hit.account_id) {
+                                let av = self.state.resolve_account_avatar_url(hit.account_id);
+                                let missing_avatar = av.is_empty();
+                                if !missing_avatar {
+                                    avatar_urls.push(av);
+                                }
+                                let unresolved_name = hit.sender_name.trim().is_empty()
+                                    || hit.sender_name.starts_with("User #");
+                                if (unresolved_name || missing_avatar)
+                                    && !self.accounts_fetched.contains(&hit.account_id)
+                                    && !self.state.accounts_inflight.contains(&hit.account_id)
+                                {
+                                    missing_accounts.push(hit.account_id);
+                                }
+                            }
+                        }
+                        hits
                     })
                     .map_err(|e| e.to_string());
-                self.handle_ui_message(UiMessage::GlobalSearchCompleted(mapped))
+                let mut tasks = vec![self.handle_ui_message(UiMessage::GlobalSearchCompleted(mapped))];
+                if !missing_accounts.is_empty() {
+                    tasks.push(self.fetch_missing_accounts(missing_accounts));
+                }
+                if !avatar_urls.is_empty() {
+                    tasks.push(self.fetch_media_urls(avatar_urls));
+                }
+                Task::batch(tasks)
             }
             AppMsg::TasksGlobalRaw { tasks, bookmarks } => {
                 let ui_tasks = tasks
@@ -2527,6 +2610,62 @@ impl NativeApp {
                 }
                 Err(err) => self.toast(format!("[{plugin_name}] {err}"), ToastKind::Error),
             },
+            AppMsg::AnimatedEmoticonLoaded { filename, result } => {
+                self.animated_emoticons_inflight.remove(&filename);
+                match result {
+                    Ok(media) => {
+                        self.state.animated_emoticons.insert(filename, media);
+                    }
+                    Err(err) => {
+                        debug!("Animated emoticon fetch failed ({filename}): {err}");
+                    }
+                }
+                Task::none()
+            }
+            AppMsg::AnimationTick => {
+                self.state.animation_elapsed_ms = self.state.animation_elapsed_ms.wrapping_add(80);
+                Task::none()
+            }
+            AppMsg::MemberProfileLoaded { account_id, result } => match result {
+                Ok(Some(acc)) => {
+                    let newly_discovered_avatar = self.upsert_known_account(&acc);
+                    let resolved_avatar =
+                        resolve_chatwork_asset_url(&self.state.host_url, &acc.avatar_image_url);
+                    self.backfill_all_from_known_accounts();
+                    if let ActiveModal::MemberAction(ref mut modal) = self.state.active_modal {
+                        if modal.account_id == account_id {
+                            apply_loaded_account_to_member_modal(modal, &acc, &resolved_avatar);
+                        }
+                    }
+                    let avatar_to_fetch = newly_discovered_avatar
+                        .or_else(|| (!resolved_avatar.is_empty()).then_some(resolved_avatar));
+                    if let Some(url) = avatar_to_fetch {
+                        self.fetch_media_urls(vec![url])
+                    } else {
+                        Task::none()
+                    }
+                }
+                Ok(None) => {
+                    if let ActiveModal::MemberAction(ref mut modal) = self.state.active_modal {
+                        if modal.account_id == account_id {
+                            modal.loading_profile = false;
+                        }
+                    }
+                    Task::none()
+                }
+                Err(err) => {
+                    if let ActiveModal::MemberAction(ref mut modal) = self.state.active_modal {
+                        if modal.account_id == account_id {
+                            modal.loading_profile = false;
+                            modal.error = Some(err.to_string());
+                        }
+                    }
+                    if err.is_session_expired() {
+                        self.transition_session_expired(err.to_string());
+                    }
+                    Task::none()
+                }
+            },
         }
     }
 
@@ -2886,6 +3025,10 @@ impl NativeApp {
             } => {
                 let my_id = self.state.my_account_id();
                 let ui_r = api_reactions_to_ui(reactions, my_id);
+                let anim_filenames: Vec<&'static str> = ui_r
+                    .iter()
+                    .filter_map(|r| bbcode::emoticon_asset_filename_for_reaction(&r.reaction_type))
+                    .collect();
                 if let Some(list) = self.state.messages_by_room.get_mut(&room_id) {
                     if let Some(existing) = list.iter_mut().find(|m| m.message_id == message_id) {
                         existing.reactions = ui_r;
@@ -2893,7 +3036,11 @@ impl NativeApp {
                 }
                 self.persist_room_messages_async(room_id);
                 self.sync_mcp_snapshot();
-                Task::none()
+                if anim_filenames.is_empty() {
+                    Task::none()
+                } else {
+                    self.fetch_animated_emoticons_by_filenames(anim_filenames)
+                }
             }
             SyncEvent::RoomUpdated { room } => {
                 let room_id = room.room_id;
@@ -3109,6 +3256,7 @@ impl NativeApp {
                 #[cfg(target_os = "macos")]
                 if !self.macos_menu_tray_initialized {
                     self.macos_menu_tray_initialized = true;
+                    crate::notification::init_macos_notifications(self.host_tx.clone());
                     let menu = crate::menu::build_native_menu_bar();
                     crate::menu::init_menu_for_nsapp(&menu);
                     self.app_menu = Some(menu);
@@ -3212,6 +3360,11 @@ impl NativeApp {
                 self.state.avatar_lru_clock = 0;
                 self.state.media_inflight.clear();
                 self.state.media_failed_at.clear();
+                self.state.header_search_query.clear();
+                self.state.my_profile_intro_editor = text_editor::Content::new();
+                self.state.web_sidebar_mode = WebSidebarMode::Chat;
+                self.state.web_category_dropdown_open = false;
+                self.animated_emoticons_inflight.clear();
                 self.last_notified_message_id.clear();
                 self.last_notified_room_at.clear();
                 self.last_load_older_at = None;
@@ -3260,11 +3413,145 @@ impl NativeApp {
             // --- Header & Global Navigation ---
             UiMessage::OpenGlobalSearch => {
                 self.state.show_header_profile_menu = false;
+                let prefill = self.state.header_search_query.clone();
+                let should_submit = !prefill.trim().is_empty();
                 self.state.active_modal = ActiveModal::GlobalSearch(GlobalSearchModalState {
+                    query: prefill,
                     room_filter_id: None,
                     ..Default::default()
                 });
+                let focus_task = operation::focus(self.state.global_search_input_id.clone());
+                if should_submit {
+                    Task::batch([
+                        focus_task,
+                        self.handle_ui_message(UiMessage::GlobalSearchSubmit),
+                    ])
+                } else {
+                    focus_task
+                }
+            }
+            UiMessage::HeaderSearchQueryChanged(q) => {
+                self.state.header_search_query = q;
                 Task::none()
+            }
+            UiMessage::HeaderSearchSubmit => {
+                self.state.show_header_profile_menu = false;
+                let prefill = self.state.header_search_query.trim().to_string();
+                let should_submit = !prefill.is_empty();
+                self.state.active_modal = ActiveModal::GlobalSearch(GlobalSearchModalState {
+                    query: prefill,
+                    room_filter_id: None,
+                    ..Default::default()
+                });
+                let focus_task = operation::focus(self.state.global_search_input_id.clone());
+                if should_submit {
+                    Task::batch([
+                        focus_task,
+                        self.handle_ui_message(UiMessage::GlobalSearchSubmit),
+                    ])
+                } else {
+                    focus_task
+                }
+            }
+            UiMessage::OpenMemberActionModal {
+                account_id,
+                room_id,
+            } => {
+                if account_id == 0 {
+                    return Task::none();
+                }
+                self.state.show_header_profile_menu = false;
+                self.state.open_folder_menu_id = None;
+                let modal = build_member_action_modal_state(
+                    &self.state,
+                    &self.api_contacts,
+                    account_id,
+                    room_id,
+                    self.client.is_some(),
+                );
+                let avatar_url = modal.avatar_url.clone();
+                self.state.active_modal = ActiveModal::MemberAction(modal);
+                let mut tasks = Vec::new();
+                if !avatar_url.is_empty() {
+                    tasks.push(self.fetch_media_urls(vec![avatar_url]));
+                }
+                if let Some(client) = self.client.clone() {
+                    tasks.push(Task::perform(
+                        async move { client.get_account_profile(account_id).await },
+                        move |result| AppMsg::MemberProfileLoaded { account_id, result },
+                    ));
+                }
+                if tasks.is_empty() {
+                    Task::none()
+                } else {
+                    Task::batch(tasks)
+                }
+            }
+            UiMessage::MemberActionToggleFullProfile(show) => {
+                if let ActiveModal::MemberAction(ref mut modal) = self.state.active_modal {
+                    modal.show_full_profile = show;
+                }
+                Task::none()
+            }
+            UiMessage::OpenDirectChatFromMember(account_id) => {
+                let modal_direct_rid = match &self.state.active_modal {
+                    ActiveModal::MemberAction(m) if m.account_id == account_id => m.direct_room_id,
+                    _ => None,
+                };
+                self.state.active_modal = ActiveModal::None;
+                if account_id == 0 {
+                    return Task::none();
+                }
+                if account_id == self.state.my_account_id() {
+                    if let Some(my_rid) = self
+                        .state
+                        .rooms
+                        .iter()
+                        .find(|r| r.room_type == RoomType::My)
+                        .map(|r| r.room_id)
+                    {
+                        return self.select_room(my_rid, None);
+                    }
+                    return self.toast("Không tìm thấy phòng My Chat.", ToastKind::Info);
+                }
+                if let Some(rid) = modal_direct_rid
+                    .filter(|&rid| rid > 0 && self.state.rooms.iter().any(|r| r.room_id == rid))
+                {
+                    self.state.sidebar_tab = SidebarTab::User;
+                    return self.select_room(rid, None);
+                }
+                self.handle_ui_message(UiMessage::OpenOrStartDirectChat(account_id))
+            }
+            UiMessage::OpenMemberWebProfile(chatwork_id) => {
+                match crate::api::models::chatwork_profile_url(&chatwork_id) {
+                    Some(url) => {
+                        let _ = open::that(&url);
+                        self.toast(
+                            "Đã mở trang cá nhân trên Chatwork Web.",
+                            ToastKind::Info,
+                        )
+                    }
+                    None => self.toast(
+                        "Thành viên này chưa thiết lập Chatwork ID công khai.",
+                        ToastKind::Info,
+                    ),
+                }
+            }
+            UiMessage::MentionMemberFromModal { account_id, name } => {
+                self.state.active_modal = ActiveModal::None;
+                if account_id == 0
+                    || self.state.active_room().is_none_or(|r| r.is_readonly())
+                {
+                    return Task::none();
+                }
+                let clean_name = name.trim();
+                let snippet = if clean_name.is_empty() {
+                    format!("[To:{account_id}]\n")
+                } else {
+                    format!("[To:{account_id}] {clean_name}\n")
+                };
+                self.insert_into_composer(&snippet);
+                operation::focus(self.state.composer.editor_id.clone())
             }
             UiMessage::ToggleHeaderProfileMenu => {
                 self.state.show_header_profile_menu = !self.state.show_header_profile_menu;
@@ -3275,13 +3562,8 @@ impl NativeApp {
                 Task::none()
             }
             UiMessage::QuickToggleTheme => {
-                if self.state.is_dark() {
-                    self.state.config.active_theme_id = domain_themes::CHATWORK_LIGHT_ID.to_string();
-                    self.state.config.theme_mode = ThemeMode::Light;
-                } else {
-                    self.state.config.active_theme_id = domain_themes::CHATWORK_DARK_ID.to_string();
-                    self.state.config.theme_mode = ThemeMode::Dark;
-                }
+                let currently_dark = self.state.is_dark();
+                apply_quick_toggle_theme(&mut self.state.config, currently_dark);
                 self.sync_active_theme();
                 self.state.config.save();
                 Task::none()
@@ -3343,24 +3625,37 @@ impl NativeApp {
             UiMessage::OpenSettingsModal(tab) => {
                 self.state.show_header_profile_menu = false;
                 let detected_ai_clis = api_ai::detect_installed_ai_clis();
+                let mut profile_form = MyProfileFormState::default();
+                if let Some(ref me) = self.state.my_profile {
+                    profile_form.seed_from_user(me);
+                }
                 self.state.active_modal = ActiveModal::Settings(SettingsModalState {
                     active_tab: tab,
                     toolbar_scope: ToolbarScope::Global,
                     pr_project_input: self.state.config.pr_project_name.clone(),
                     detected_ai_clis,
                     mcp_server_port_input: self.state.config.mcp_server.port.to_string(),
+                    profile_form,
                     ..Default::default()
                 });
                 if tab == SettingsTab::Ai && self.should_auto_fetch_ai_models(false) {
                     return self.spawn_fetch_ai_models();
                 }
+                if tab == SettingsTab::Account {
+                    return self.spawn_load_my_profile_detail();
+                }
                 Task::none()
             }
             UiMessage::OpenUpdateModal => {
                 self.state.show_header_profile_menu = false;
+                if self.updater.status.available_versions.is_empty()
+                    && self.updater.status.phase == "idle"
+                {
+                    self.updater.check_host(true, self.host_tx.clone());
+                }
                 self.state.updater_status = self.updater.status.clone();
                 self.state.active_modal = ActiveModal::Update(UpdateModalState {
-                    checking_requested: false,
+                    checking_requested: self.updater.status.phase == "checking",
                 });
                 Task::none()
             }
@@ -3498,11 +3793,49 @@ impl NativeApp {
                 room_id,
                 message_id,
             } => {
-                self.state.active_modal = ActiveModal::None;
-                self.state.open_folder_menu_id = None;
-                self.state.composer_plugins_open = false;
-                self.state.message_plugin_menu_id = None;
-                self.select_room(room_id, Some(message_id))
+                if !is_room_accessible_for_navigation(&self.state.rooms, room_id) {
+                    return self.toast(
+                        "Liên kết không hợp lệ hoặc phòng chat không tồn tại / bạn không có quyền truy cập.",
+                        ToastKind::Error,
+                    );
+                }
+                let target_mid = message_id.trim().to_string();
+                if target_mid.is_empty() {
+                    self.state.active_modal = ActiveModal::None;
+                    self.state.open_folder_menu_id = None;
+                    self.state.composer_plugins_open = false;
+                    self.state.message_plugin_menu_id = None;
+                    return self.select_room(room_id, None);
+                }
+                let already_cached = self
+                    .state
+                    .messages_by_room
+                    .get(&room_id)
+                    .is_some_and(|msgs| msgs.iter().any(|m| m.message_id == target_mid));
+                if already_cached {
+                    self.state.active_modal = ActiveModal::None;
+                    self.state.open_folder_menu_id = None;
+                    self.state.composer_plugins_open = false;
+                    self.state.message_plugin_menu_id = None;
+                    return self.select_room(room_id, Some(target_mid));
+                }
+                // Message is not in local cache yet: validate via `load_chat_around` BEFORE
+                // switching `active_room_id` so broken/deleted links never kick the user out of chat!
+                let Some(client) = self.client.clone() else {
+                    return self.toast(
+                        "Liên kết tin nhắn không tồn tại hoặc không thể xác minh khi ngoại tuyến.",
+                        ToastKind::Error,
+                    );
+                };
+                let target_for_msg = target_mid.clone();
+                Task::perform(
+                    async move { client.load_chat_around(room_id, &target_mid, 40).await },
+                    move |result| AppMsg::JumpLinkValidated {
+                        room_id,
+                        target_message_id: target_for_msg,
+                        result,
+                    },
+                )
             }
             UiMessage::ToggleFolderCollapse(folder_id) => {
                 self.state.open_folder_menu_id = None;
@@ -3767,6 +4100,29 @@ impl NativeApp {
                     !self.state.sidebar_other_users_collapsed;
                 Task::none()
             }
+            UiMessage::WebSetSidebarMode(mode) => {
+                self.state.web_sidebar_mode = mode;
+                self.state.web_category_dropdown_open = false;
+                if mode == WebSidebarMode::Bookmark
+                    && self.state.bookmarks.is_empty()
+                    && self.client.is_some()
+                {
+                    return self.fetch_tasks_and_bookmarks();
+                }
+                Task::none()
+            }
+            UiMessage::WebToggleSidebarCollapsed => {
+                toggle_left_sidebar_collapsed(&mut self.state);
+                Task::none()
+            }
+            UiMessage::WebToggleAiPanelCollapsed => {
+                self.state.web_ai_panel_collapsed = !self.state.web_ai_panel_collapsed;
+                Task::none()
+            }
+            UiMessage::WebToggleCategoryDropdown => {
+                self.state.web_category_dropdown_open = !self.state.web_category_dropdown_open;
+                Task::none()
+            }
             UiMessage::OpenOrStartDirectChat(account_id) => {
                 let existing_rid = self
                     .state
@@ -3947,10 +4303,16 @@ impl NativeApp {
             UiMessage::ToggleReactionPicker(mid) => {
                 if self.state.reaction_picker_message_id == mid {
                     self.state.reaction_picker_message_id = None;
+                    Task::none()
                 } else {
+                    let opened = mid.is_some();
                     self.state.reaction_picker_message_id = mid;
+                    if opened {
+                        self.fetch_all_official_animated_emoticons()
+                    } else {
+                        Task::none()
+                    }
                 }
-                Task::none()
             }
             UiMessage::ToggleReaction {
                 room_id,
@@ -3981,8 +4343,11 @@ impl NativeApp {
                         prev_reactions = prev;
                     }
                 }
+                let anim_task = bbcode::emoticon_asset_filename_for_reaction(&reaction_type)
+                    .map(|f| self.fetch_animated_emoticons_by_filenames([f]))
+                    .unwrap_or_else(Task::none);
                 let mid = message_id.clone();
-                Task::perform(
+                let api_task = Task::perform(
                     async move {
                         client
                             .toggle_reaction(room_id, &mid, &reaction_type, add)
@@ -3995,7 +4360,8 @@ impl NativeApp {
                         prev_reactions,
                         result,
                     },
-                )
+                );
+                Task::batch([api_task, anim_task])
             }
             UiMessage::ReplyToMessage {
                 room_id,
@@ -4275,7 +4641,15 @@ impl NativeApp {
                         || lower.contains("chatwork.com")
                         || lower.contains("kcw.kddi")
                     {
-                        return self.select_room(room_id, msg_id);
+                        return match msg_id {
+                            Some(mid) if !mid.trim().is_empty() => {
+                                self.handle_ui_message(UiMessage::JumpToMessage {
+                                    room_id,
+                                    message_id: mid,
+                                })
+                            }
+                            _ => self.select_room(room_id, None),
+                        };
                     }
                 }
                 if lower.starts_with("https://")
@@ -4517,6 +4891,10 @@ impl NativeApp {
                 if self.state.composer.show_emoji_picker {
                     self.state.composer.show_to_picker = false;
                     self.state.composer_plugins_open = false;
+                    return Task::batch([
+                        self.fetch_all_official_animated_emoticons(),
+                        operation::focus(self.state.composer.editor_id.clone()),
+                    ]);
                 }
                 operation::focus(self.state.composer.editor_id.clone())
             }
@@ -5261,6 +5639,14 @@ impl NativeApp {
                 }
                 Task::none()
             }
+            UiMessage::AiDeleteRecentResult(id) => {
+                delete_ai_recent_result_state(&mut self.state, id);
+                Task::none()
+            }
+            UiMessage::AiClearRecentResults => {
+                clear_ai_recent_results_state(&mut self.state);
+                self.toast("Đã xóa lịch sử kết quả AI.", ToastKind::Info)
+            }
             UiMessage::AiToggleRecentResults => {
                 self.state.room_info.ai_show_recent = !self.state.room_info.ai_show_recent;
                 Task::none()
@@ -5705,10 +6091,16 @@ impl NativeApp {
                 Task::none()
             }
             UiMessage::GlobalSearchRoomFilterChanged(rid) => {
+                let mut should_submit = false;
                 if let ActiveModal::GlobalSearch(ref mut gs) = self.state.active_modal {
                     gs.room_filter_id = rid;
+                    should_submit = !gs.query.trim().is_empty();
                 }
-                Task::none()
+                if should_submit {
+                    self.handle_ui_message(UiMessage::GlobalSearchSubmit)
+                } else {
+                    Task::none()
+                }
             }
             UiMessage::GlobalSearchSubmit => {
                 let ActiveModal::GlobalSearch(ref mut gs) = self.state.active_modal else {
@@ -6751,15 +7143,25 @@ impl NativeApp {
 
             // --- Modal: THK Settings ---
             UiMessage::SettingsTabChanged(tab) => {
+                let mut should_load_profile = false;
                 if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
                     s.active_tab = tab;
                     s.recording_shortcut = None;
                     if tab == SettingsTab::Ai {
                         s.detected_ai_clis = api_ai::detect_installed_ai_clis();
                     }
+                    if tab == SettingsTab::Account {
+                        if let Some(ref me) = self.state.my_profile {
+                            s.profile_form.seed_from_user(me);
+                        }
+                        should_load_profile = !s.profile_form.loaded && !s.profile_form.loading;
+                    }
                 }
                 if tab == SettingsTab::Ai && self.should_auto_fetch_ai_models(false) {
                     return self.spawn_fetch_ai_models();
+                }
+                if should_load_profile {
+                    return self.spawn_load_my_profile_detail();
                 }
                 Task::none()
             }
@@ -7808,6 +8210,11 @@ impl NativeApp {
                 self.state.updater_status = self.updater.status.clone();
                 Task::none()
             }
+            UiMessage::UpdaterSelectVersion(ver) => {
+                self.updater.select_version(&ver);
+                self.state.updater_status = self.updater.status.clone();
+                Task::none()
+            }
             UiMessage::UpdaterStartDownload => {
                 self.updater.download_host(self.host_tx.clone());
                 self.state.updater_status = self.updater.status.clone();
@@ -7824,6 +8231,457 @@ impl NativeApp {
                     self.toast(err, ToastKind::Error)
                 }
             },
+
+            // --- Modal: Settings -> My Profile Editor ---
+            UiMessage::MyProfileToggleEdit => {
+                let mut should_load = false;
+                if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                    s.profile_form.editing = !s.profile_form.editing;
+                    s.profile_form.error = None;
+                    s.profile_form.status = None;
+                    if s.profile_form.editing && !s.profile_form.loaded && !s.profile_form.loading {
+                        if let Some(ref me) = self.state.my_profile {
+                            s.profile_form.seed_from_user(me);
+                        }
+                        should_load = true;
+                    }
+                }
+                if should_load {
+                    self.spawn_load_my_profile_detail()
+                } else {
+                    Task::none()
+                }
+            }
+            UiMessage::MyProfileLoadRequested => {
+                if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                    if let Some(ref me) = self.state.my_profile {
+                        s.profile_form.seed_from_user(me);
+                    }
+                }
+                self.spawn_load_my_profile_detail()
+            }
+            UiMessage::MyProfileLoaded(result) => match result {
+                Ok(detail) => {
+                    let resolved_cover = resolve_chatwork_cover_url(
+                        &self.state.host_url,
+                        &detail.account.cover_image_url,
+                    );
+                    if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                        s.profile_form.apply_detail(&detail);
+                        s.profile_form.cover_image_url = resolved_cover.clone();
+                    }
+                    self.state.my_profile_intro_editor =
+                        text_editor::Content::with_text(&detail.account.introduction);
+                    self.sync_my_profile_from_account(&detail.account, false)
+                }
+                Err(err) => {
+                    if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                        s.profile_form.loading = false;
+                        s.profile_form.error = Some(err);
+                    }
+                    Task::none()
+                }
+            },
+            UiMessage::MyProfileFieldChanged(field, val) => {
+                if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                    apply_profile_field_change(&mut s.profile_form, field, val);
+                }
+                Task::none()
+            }
+            UiMessage::MyProfileIntroAction(action) => {
+                self.state.my_profile_intro_editor.perform(action);
+                if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                    s.profile_form.error = None;
+                    s.profile_form.status = None;
+                }
+                Task::none()
+            }
+            UiMessage::MyProfileAllowSearchToggled(enabled) => {
+                if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                    s.profile_form.allow_search = enabled;
+                    s.profile_form.error = None;
+                    s.profile_form.status = None;
+                }
+                Task::none()
+            }
+            UiMessage::MyProfilePrivacyChanged(field, scope) => {
+                if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                    apply_profile_privacy_change(&mut s.profile_form, field, scope);
+                }
+                Task::none()
+            }
+            UiMessage::MyProfileCheckChatworkId => {
+                let (cwid, orig) = match &mut self.state.active_modal {
+                    ActiveModal::Settings(s) => {
+                        s.profile_form.error = None;
+                        s.profile_form.status = None;
+                        (
+                            s.profile_form.chatwork_id.trim().to_string(),
+                            s.profile_form.cwid_original.trim().to_string(),
+                        )
+                    }
+                    _ => return Task::none(),
+                };
+                if cwid.is_empty() {
+                    if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                        s.profile_form.cwid_available = Some(true);
+                        s.profile_form.status =
+                            Some("Bạn có thể để trống Chatwork ID.".to_string());
+                    }
+                    return Task::none();
+                }
+                if let Err(err) = api_profile::validate_chatwork_id(&cwid) {
+                    if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                        s.profile_form.cwid_available = Some(false);
+                        s.profile_form.error = Some(err);
+                    }
+                    return Task::none();
+                }
+                if !orig.is_empty() && cwid.eq_ignore_ascii_case(&orig) {
+                    if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                        s.profile_form.cwid_available = Some(true);
+                        s.profile_form.status =
+                            Some("Đây là Chatwork ID hiện tại của bạn.".to_string());
+                    }
+                    return Task::none();
+                }
+                let Some(client) = self.client.clone() else {
+                    if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                        s.profile_form.error =
+                            Some("Chưa đăng nhập Chatwork.".to_string());
+                    }
+                    return Task::none();
+                };
+                if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                    s.profile_form.checking_cwid = true;
+                    s.profile_form.cwid_available = None;
+                }
+                let cwid_for_msg = cwid.clone();
+                Task::perform(
+                    async move {
+                        client
+                            .check_chatwork_id_available(&cwid)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    move |result| {
+                        AppMsg::Ui(UiMessage::MyProfileChatworkIdChecked {
+                            cwid: cwid_for_msg,
+                            result,
+                        })
+                    },
+                )
+            }
+            UiMessage::MyProfileChatworkIdChecked { cwid, result } => {
+                if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                    s.profile_form.checking_cwid = false;
+                    if s.profile_form.chatwork_id.trim() != cwid.trim() {
+                        return Task::none();
+                    }
+                    match result {
+                        Ok(available) => {
+                            s.profile_form.cwid_available = Some(available);
+                            if available {
+                                s.profile_form.error = None;
+                                s.profile_form.status = Some(format!(
+                                    "Chatwork ID \"@{cwid}\" khả dụng."
+                                ));
+                            } else {
+                                s.profile_form.status = None;
+                                s.profile_form.error = Some(format!(
+                                    "Chatwork ID \"@{cwid}\" đã có người sử dụng."
+                                ));
+                            }
+                        }
+                        Err(err) => {
+                            s.profile_form.cwid_available = None;
+                            s.profile_form.error = Some(err);
+                        }
+                    }
+                }
+                Task::none()
+            }
+            UiMessage::MyProfileSaveRequested => {
+                let intro = self.state.my_profile_intro_editor.text();
+                let req = match &mut self.state.active_modal {
+                    ActiveModal::Settings(s) => {
+                        if s.profile_form.saving {
+                            return Task::none();
+                        }
+                        s.profile_form.error = None;
+                        s.profile_form.status = None;
+                        s.profile_form.to_update_request(intro)
+                    }
+                    _ => return Task::none(),
+                };
+                if let Err(err) = api_profile::validate_profile_request(&req) {
+                    if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                        s.profile_form.error = Some(err);
+                    }
+                    return Task::none();
+                }
+                let Some(client) = self.client.clone() else {
+                    if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                        s.profile_form.error = Some("Chưa đăng nhập Chatwork.".to_string());
+                    }
+                    return Task::none();
+                };
+                if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                    s.profile_form.saving = true;
+                }
+                Task::perform(
+                    async move {
+                        client
+                            .update_my_profile(&req)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    |result| AppMsg::Ui(UiMessage::MyProfileSaved(result)),
+                )
+            }
+            UiMessage::MyProfileSaved(result) => match result {
+                Ok(acc) => {
+                    let resolved_cover =
+                        resolve_chatwork_cover_url(&self.state.host_url, &acc.cover_image_url);
+                    if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                        s.profile_form.saving = false;
+                        s.profile_form.error = None;
+                        s.profile_form.status =
+                            Some("Đã lưu hồ sơ cá nhân lên Chatwork thành công.".to_string());
+                        s.profile_form.cwid_original = acc.chatwork_id.clone();
+                        s.profile_form.cwid_available = None;
+                        if !resolved_cover.is_empty() {
+                            s.profile_form.cover_image_url = resolved_cover;
+                        }
+                    }
+                    let sync_task = self.sync_my_profile_from_account(&acc, false);
+                    let toast_task = self.toast(
+                        "Đã cập nhật hồ sơ cá nhân thành công!",
+                        ToastKind::Success,
+                    );
+                    Task::batch([sync_task, toast_task])
+                }
+                Err(err) => {
+                    if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                        s.profile_form.saving = false;
+                        s.profile_form.error = Some(err.clone());
+                    }
+                    self.toast(format!("Lưu hồ sơ thất bại: {err}"), ToastKind::Error)
+                }
+            },
+            UiMessage::MyProfilePickAvatar => Task::perform(
+                async move {
+                    rfd::AsyncFileDialog::new()
+                        .add_filter("Images", &["png", "jpg", "jpeg", "gif"])
+                        .set_title("Chọn ảnh đại diện mới (tối đa 5 MB)")
+                        .pick_file()
+                        .await
+                        .map(|h| h.path().to_path_buf())
+                },
+                |picked| AppMsg::Ui(UiMessage::MyProfileAvatarPicked(picked)),
+            ),
+            UiMessage::MyProfileAvatarPicked(maybe_path) => {
+                let Some(path) = maybe_path else {
+                    return Task::none();
+                };
+                let Some(client) = self.client.clone() else {
+                    if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                        s.profile_form.error = Some("Chưa đăng nhập Chatwork.".to_string());
+                    }
+                    return Task::none();
+                };
+                let privacy = match &mut self.state.active_modal {
+                    ActiveModal::Settings(s) => {
+                        s.profile_form.uploading_avatar = true;
+                        s.profile_form.error = None;
+                        s.profile_form.status = None;
+                        s.profile_form.privacy.avatar
+                    }
+                    _ => api_profile::ProfilePrivacyScope::Public,
+                };
+                Task::perform(
+                    async move {
+                        let meta = tokio::fs::metadata(&path)
+                            .await
+                            .map_err(|e| format!("Không thể đọc tệp ảnh: {e}"))?;
+                        if meta.len() as usize > api_profile::MAX_PROFILE_IMAGE_BYTES {
+                            return Err("Ảnh đại diện vượt quá giới hạn 5 MB.".to_string());
+                        }
+                        let filename = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("avatar.png")
+                            .to_string();
+                        let bytes = tokio::fs::read(&path)
+                            .await
+                            .map_err(|e| format!("Không thể đọc tệp ảnh: {e}"))?;
+                        api_profile::validate_profile_image(&filename, &bytes)
+                            .map_err(|e| e.to_string())?;
+                        client
+                            .upload_my_avatar_with_privacy(&filename, bytes, privacy)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    |result| AppMsg::Ui(UiMessage::MyProfileAvatarUploaded(result)),
+                )
+            }
+            UiMessage::MyProfileAvatarUploaded(result) => match result {
+                Ok(acc) => {
+                    if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                        s.profile_form.uploading_avatar = false;
+                        s.profile_form.error = None;
+                        s.profile_form.status =
+                            Some("Đã cập nhật ảnh đại diện thành công.".to_string());
+                    }
+                    let sync_task = self.sync_my_profile_from_account(&acc, true);
+                    let toast_task = self.toast(
+                        "Đã cập nhật ảnh đại diện!",
+                        ToastKind::Success,
+                    );
+                    Task::batch([sync_task, toast_task])
+                }
+                Err(err) => {
+                    if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                        s.profile_form.uploading_avatar = false;
+                        s.profile_form.error = Some(err.clone());
+                    }
+                    self.toast(
+                        format!("Cập nhật ảnh đại diện thất bại: {err}"),
+                        ToastKind::Error,
+                    )
+                }
+            },
+            UiMessage::MyProfileAvatarPrivacyChanged(scope) => {
+                if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                    s.profile_form.privacy.avatar = scope;
+                    s.profile_form.error = None;
+                    s.profile_form.status = None;
+                }
+                let Some(client) = self.client.clone() else {
+                    return Task::none();
+                };
+                if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                    s.profile_form.uploading_avatar = true;
+                }
+                Task::perform(
+                    async move {
+                        client
+                            .update_my_avatar_privacy(scope)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    |result| AppMsg::Ui(UiMessage::MyProfileAvatarUploaded(result)),
+                )
+            }
+            UiMessage::MyProfilePickCover => Task::perform(
+                async move {
+                    rfd::AsyncFileDialog::new()
+                        .add_filter("Images", &["png", "jpg", "jpeg", "gif"])
+                        .set_title("Chọn ảnh bìa mới (800×250, tối đa 5 MB)")
+                        .pick_file()
+                        .await
+                        .map(|h| h.path().to_path_buf())
+                },
+                |picked| AppMsg::Ui(UiMessage::MyProfileCoverPicked(picked)),
+            ),
+            UiMessage::MyProfileCoverPicked(maybe_path) => {
+                let Some(path) = maybe_path else {
+                    return Task::none();
+                };
+                let Some(client) = self.client.clone() else {
+                    if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                        s.profile_form.error = Some("Chưa đăng nhập Chatwork.".to_string());
+                    }
+                    return Task::none();
+                };
+                let privacy = match &mut self.state.active_modal {
+                    ActiveModal::Settings(s) => {
+                        s.profile_form.uploading_cover = true;
+                        s.profile_form.error = None;
+                        s.profile_form.status = None;
+                        s.profile_form.privacy.cover
+                    }
+                    _ => api_profile::ProfilePrivacyScope::Public,
+                };
+                Task::perform(
+                    async move {
+                        let meta = tokio::fs::metadata(&path)
+                            .await
+                            .map_err(|e| format!("Không thể đọc tệp ảnh bìa: {e}"))?;
+                        if meta.len() as usize > api_profile::MAX_PROFILE_IMAGE_BYTES {
+                            return Err("Ảnh bìa vượt quá giới hạn 5 MB.".to_string());
+                        }
+                        let filename = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("cover.png")
+                            .to_string();
+                        let bytes = tokio::fs::read(&path)
+                            .await
+                            .map_err(|e| format!("Không thể đọc tệp ảnh bìa: {e}"))?;
+                        api_profile::validate_profile_image(&filename, &bytes)
+                            .map_err(|e| e.to_string())?;
+                        client
+                            .upload_my_cover(&filename, bytes, privacy)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    |result| AppMsg::Ui(UiMessage::MyProfileCoverUploaded(result)),
+                )
+            }
+            UiMessage::MyProfileCoverUploaded(result) => match result {
+                Ok(acc) => {
+                    let resolved_cover =
+                        resolve_chatwork_cover_url(&self.state.host_url, &acc.cover_image_url);
+                    if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                        s.profile_form.uploading_cover = false;
+                        s.profile_form.error = None;
+                        s.profile_form.status =
+                            Some("Đã cập nhật ảnh bìa hồ sơ thành công.".to_string());
+                        if !resolved_cover.is_empty() {
+                            s.profile_form.cover_image_url = resolved_cover;
+                        }
+                    }
+                    let sync_task = self.sync_my_profile_from_account(&acc, true);
+                    let toast_task = self.toast(
+                        "Đã cập nhật ảnh bìa hồ sơ!",
+                        ToastKind::Success,
+                    );
+                    Task::batch([sync_task, toast_task])
+                }
+                Err(err) => {
+                    if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                        s.profile_form.uploading_cover = false;
+                        s.profile_form.error = Some(err.clone());
+                    }
+                    self.toast(
+                        format!("Cập nhật ảnh bìa thất bại: {err}"),
+                        ToastKind::Error,
+                    )
+                }
+            },
+            UiMessage::MyProfileCoverPrivacyChanged(scope) => {
+                if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                    s.profile_form.privacy.cover = scope;
+                    s.profile_form.error = None;
+                    s.profile_form.status = None;
+                }
+                let Some(client) = self.client.clone() else {
+                    return Task::none();
+                };
+                if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+                    s.profile_form.uploading_cover = true;
+                }
+                Task::perform(
+                    async move {
+                        client
+                            .update_my_cover_privacy(scope)
+                            .await
+                            .map_err(|e| e.to_string())
+                    },
+                    |result| AppMsg::Ui(UiMessage::MyProfileCoverUploaded(result)),
+                )
+            }
 
             // --- Media & Generic API Result ---
             UiMessage::MediaLoaded { key, handle } => {
@@ -8027,6 +8885,10 @@ impl NativeApp {
                 self.state.open_folder_menu_id = None;
                 return Task::none();
             }
+            if self.state.web_category_dropdown_open {
+                self.state.web_category_dropdown_open = false;
+                return Task::none();
+            }
             if self.state.reaction_picker_message_id.is_some() {
                 self.state.reaction_picker_message_id = None;
                 return Task::none();
@@ -8061,23 +8923,37 @@ impl NativeApp {
             return Task::none();
         }
 
-        // Only evaluate workspace shortcuts when authenticated and no blocking modal is open
-        if self.state.auth != AuthState::Authenticated && !self.state.offline_preview_mode {
-            return Task::none();
-        }
-
         let ctrl = modifiers.control();
         let meta = modifiers.logo();
         let shift = modifiers.shift();
         let alt = modifiers.alt();
         let cmd = modifiers.command();
 
+        // macOS `Cmd+Q` quits cleanly in EVERY state (including Login view & any open modal).
         if let Some(ref kn) = key_name {
-            // Built-in desktop app shortcuts (Zoom, Shortcuts Guide, Global Search, Settings, Refresh, Navigation, Expand Composer)
+            if match_builtin_shortcut(cmd, shift, alt, kn, &self.state.active_modal)
+                == Some(BuiltinShortcutAction::QuitApp)
+            {
+                self.shutdown_cleanly();
+                return iced::exit();
+            }
+        }
+
+        // Only evaluate workspace shortcuts when authenticated and no blocking modal is open
+        if self.state.auth != AuthState::Authenticated && !self.state.offline_preview_mode {
+            return Task::none();
+        }
+
+        if let Some(ref kn) = key_name {
+            // Built-in desktop app shortcuts (Quit on macOS, Zoom, Shortcuts Guide, Global Search, Settings, Refresh, Navigation, Expand Composer)
             if let Some(builtin) =
                 match_builtin_shortcut(cmd, shift, alt, kn, &self.state.active_modal)
             {
                 return match builtin {
+                    BuiltinShortcutAction::QuitApp => {
+                        self.shutdown_cleanly();
+                        iced::exit()
+                    }
                     BuiltinShortcutAction::ZoomIn => self.adjust_zoom(ZOOM_STEP),
                     BuiltinShortcutAction::ZoomOut => self.adjust_zoom(-ZOOM_STEP),
                     BuiltinShortcutAction::ZoomReset => self.set_zoom(1.0),
@@ -8410,6 +9286,12 @@ impl NativeApp {
             tasks.push(self.fetch_media_urls(user_avatars));
         }
 
+        // Prefetch the 6 official quick reaction animated GIFs so the hover bar animates immediately.
+        let quick_anim_filenames = state::QUICK_REACTIONS
+            .iter()
+            .filter_map(|&(key, _, _)| bbcode::emoticon_asset_filename_for_reaction(key));
+        tasks.push(self.fetch_animated_emoticons_by_filenames(quick_anim_filenames));
+
         // Load incoming contact requests in background
         if let Some(client) = self.client.clone() {
             tasks.push(Task::perform(
@@ -8523,6 +9405,12 @@ impl NativeApp {
         jump_message_id: Option<String>,
         record_history: bool,
     ) -> Task<AppMsg> {
+        if !is_room_accessible_for_navigation(&self.state.rooms, room_id) {
+            return self.toast(
+                "Liên kết không hợp lệ hoặc phòng chat không tồn tại / bạn không có quyền truy cập.",
+                ToastKind::Error,
+            );
+        }
         let prev_room = self.state.active_room_id;
         // Keep the 2-tab sidebar aligned with the selected room so direct chats / notifications /
         // search jumps immediately highlight the active room in its owning tab.
@@ -8594,6 +9482,7 @@ impl NativeApp {
         self.clear_message_text_select();
         self.pending_jump_message = None;
         self.state.open_folder_menu_id = None;
+        self.state.web_category_dropdown_open = false;
         self.state.composer_plugins_open = false;
         self.state.message_plugin_menu_id = None;
         self.state.active_room_id = Some(room_id);
@@ -9109,6 +9998,141 @@ impl NativeApp {
         }
     }
 
+    fn merge_jump_load_response(
+        &mut self,
+        room_id: u64,
+        resp: LoadChatResponse,
+    ) -> Vec<Task<AppMsg>> {
+        if let Some(desc) = resp.description {
+            if let Some(room) = self.state.rooms.iter_mut().find(|r| r.room_id == room_id) {
+                room.description = desc;
+            }
+        }
+        let base_url = self.state.host_url.clone();
+        let mut account_avatar_urls: Vec<String> = Vec::new();
+        for acc in &resp.accounts {
+            if let Some(url) = self.upsert_known_account(acc) {
+                account_avatar_urls.push(url);
+            }
+        }
+        if !resp.members.is_empty() {
+            let ui_members: Vec<RoomMember> = resp
+                .members
+                .into_iter()
+                .map(|raw_m| api_member_to_ui(raw_m, &base_url))
+                .collect();
+            self.sync_room_roles_from_members(room_id, &ui_members);
+            for ui_m in &ui_members {
+                if !ui_m.avatar_url.is_empty() {
+                    account_avatar_urls.push(ui_m.avatar_url.clone());
+                }
+                self.upsert_known_account_from_member(ui_m);
+            }
+            let entry_members = self.state.room_members.entry(room_id).or_default();
+            for ui_m in ui_members {
+                if let Some(ex) = entry_members
+                    .iter_mut()
+                    .find(|m| m.account_id == ui_m.account_id)
+                {
+                    if !ui_m.name.trim().is_empty() && !ui_m.name.starts_with("User #") {
+                        ex.name = ui_m.name;
+                    }
+                    if !ui_m.avatar_url.trim().is_empty() {
+                        ex.avatar_url = ui_m.avatar_url;
+                    }
+                    ex.role = ui_m.role;
+                } else {
+                    entry_members.push(ui_m);
+                }
+            }
+        }
+        let mut image_file_ids: Vec<(u64, Option<String>)> = Vec::new();
+        if !resp.files.is_empty() {
+            let ui_files: Vec<FileItem> = resp
+                .files
+                .into_iter()
+                .map(|f| self.api_file_to_ui(f))
+                .collect();
+            image_file_ids.extend(
+                ui_files
+                    .iter()
+                    .filter(|f| {
+                        f.category == FileCategory::Images
+                            || f.thumbnail_url.as_deref().is_some_and(|u| !u.is_empty())
+                    })
+                    .map(|f| (f.file_id, Some(f.filename.clone()))),
+            );
+            self.merge_room_files(room_id, ui_files);
+        }
+
+        let incoming: Vec<ChatMessage> = resp
+            .messages
+            .into_iter()
+            .map(|m| self.api_message_to_ui(m))
+            .collect();
+        let media_snapshot = incoming.clone();
+
+        merge_validated_jump_messages(&mut self.state.messages_by_room, room_id, incoming);
+        self.persist_room_messages_async(room_id);
+        self.sync_mcp_snapshot();
+
+        let mut tasks = Vec::new();
+        if !account_avatar_urls.is_empty() {
+            tasks.push(self.fetch_media_urls(account_avatar_urls));
+        }
+        tasks.push(self.fetch_messages_media(room_id, &media_snapshot));
+        if !image_file_ids.is_empty() {
+            tasks.push(self.fetch_inline_file_media(room_id, image_file_ids));
+        }
+        let missing_accounts =
+            self.collect_missing_account_ids_for_room(room_id, &media_snapshot);
+        if !missing_accounts.is_empty() {
+            tasks.push(self.fetch_missing_accounts(missing_accounts));
+        }
+        tasks
+    }
+
+    fn handle_jump_link_validated(
+        &mut self,
+        room_id: u64,
+        target_message_id: String,
+        result: Result<LoadChatResponse, ApiError>,
+    ) -> Task<AppMsg> {
+        match result {
+            Ok(resp) => {
+                if let Err(err_msg) = validate_jump_link_payload(
+                    &self.state.rooms,
+                    room_id,
+                    &target_message_id,
+                    &resp.messages,
+                ) {
+                    return self.toast(err_msg, ToastKind::Error);
+                }
+                let mut tasks = self.merge_jump_load_response(room_id, resp);
+                self.state.active_modal = ActiveModal::None;
+                self.state.open_folder_menu_id = None;
+                self.state.composer_plugins_open = false;
+                self.state.message_plugin_menu_id = None;
+                tasks.push(self.select_room(room_id, Some(target_message_id)));
+                Task::batch(tasks)
+            }
+            Err(err) => {
+                warn!(
+                    "Jump link validation failed (room_id={room_id}, target={target_message_id}): {err}"
+                );
+                if err.is_session_expired() {
+                    self.transition_session_expired(err.to_string());
+                    Task::none()
+                } else {
+                    self.toast(
+                        "Liên kết tin nhắn không tồn tại hoặc đã bị xóa.",
+                        ToastKind::Error,
+                    )
+                }
+            }
+        }
+    }
+
     fn handle_room_messages_jump_raw(
         &mut self,
         room_id: u64,
@@ -9124,112 +10148,20 @@ impl NativeApp {
         }
         match result {
             Ok(resp) => {
-                if let Some(desc) = resp.description {
-                    if let Some(room) = self.state.rooms.iter_mut().find(|r| r.room_id == room_id) {
-                        room.description = desc;
-                    }
-                }
-                let base_url = self.state.host_url.clone();
-                let mut account_avatar_urls: Vec<String> = Vec::new();
-                for acc in &resp.accounts {
-                    if let Some(url) = self.upsert_known_account(acc) {
-                        account_avatar_urls.push(url);
-                    }
-                }
-                if !resp.members.is_empty() {
-                    let ui_members: Vec<RoomMember> = resp
-                        .members
-                        .into_iter()
-                        .map(|raw_m| api_member_to_ui(raw_m, &base_url))
-                        .collect();
-                    self.sync_room_roles_from_members(room_id, &ui_members);
-                    for ui_m in &ui_members {
-                        if !ui_m.avatar_url.is_empty() {
-                            account_avatar_urls.push(ui_m.avatar_url.clone());
-                        }
-                        self.upsert_known_account_from_member(ui_m);
-                    }
-                    let entry_members = self.state.room_members.entry(room_id).or_default();
-                    for ui_m in ui_members {
-                        if let Some(ex) = entry_members
-                            .iter_mut()
-                            .find(|m| m.account_id == ui_m.account_id)
-                        {
-                            if !ui_m.name.trim().is_empty() && !ui_m.name.starts_with("User #") {
-                                ex.name = ui_m.name;
-                            }
-                            if !ui_m.avatar_url.trim().is_empty() {
-                                ex.avatar_url = ui_m.avatar_url;
-                            }
-                            ex.role = ui_m.role;
-                        } else {
-                            entry_members.push(ui_m);
-                        }
-                    }
-                }
-                let mut image_file_ids: Vec<(u64, Option<String>)> = Vec::new();
-                if !resp.files.is_empty() {
-                    let ui_files: Vec<FileItem> = resp
-                        .files
-                        .into_iter()
-                        .map(|f| self.api_file_to_ui(f))
-                        .collect();
-                    image_file_ids.extend(
-                        ui_files
-                            .iter()
-                            .filter(|f| {
-                                f.category == FileCategory::Images
-                                    || f.thumbnail_url.as_deref().is_some_and(|u| !u.is_empty())
-                            })
-                            .map(|f| (f.file_id, Some(f.filename.clone()))),
-                    );
-                    self.merge_room_files(room_id, ui_files);
-                }
-
-                let incoming: Vec<ChatMessage> = resp
-                    .messages
-                    .into_iter()
-                    .map(|m| self.api_message_to_ui(m))
-                    .collect();
-                let media_snapshot = incoming.clone();
-
-                let entry = self.state.messages_by_room.entry(room_id).or_default();
-                let mut by_id: HashMap<String, ChatMessage> = entry
-                    .drain(..)
-                    .map(|m| (m.message_id.clone(), m))
-                    .collect();
-                for m in incoming {
-                    by_id.insert(m.message_id.clone(), m);
-                }
-                *entry = by_id.into_values().collect();
-                entry.sort_by_key(|m| (m.send_time, m.message_id.parse::<u64>().unwrap_or(0)));
-                self.persist_room_messages_async(room_id);
-                self.sync_mcp_snapshot();
-
-                let mut tasks = Vec::new();
-                if !account_avatar_urls.is_empty() {
-                    tasks.push(self.fetch_media_urls(account_avatar_urls));
-                }
-                tasks.push(self.fetch_messages_media(room_id, &media_snapshot));
-                if !image_file_ids.is_empty() {
-                    tasks.push(self.fetch_inline_file_media(room_id, image_file_ids));
-                }
-                let missing_accounts =
-                    self.collect_missing_account_ids_for_room(room_id, &media_snapshot);
-                if !missing_accounts.is_empty() {
-                    tasks.push(self.fetch_missing_accounts(missing_accounts));
-                }
-
+                let mut tasks = self.merge_jump_load_response(room_id, resp);
                 if let Some(jump_task) = self.scroll_timeline_to_message(room_id, &target_message_id)
                 {
                     tasks.push(jump_task);
-                } else if self.state.active_room_id == Some(room_id) {
-                    tasks.push(self.toast(
-                        format!(
-                            "Không tìm thấy tin nhắn #{target_message_id} (có thể đã bị xóa hoặc bạn không có quyền xem)."
-                        ),
-                        ToastKind::Warning,
-                    ));
+                } else {
+                    if self.state.highlighted_message_id.as_deref() == Some(target_message_id.as_str()) {
+                        self.state.highlighted_message_id = None;
+                    }
+                    if self.state.active_room_id == Some(room_id) {
+                        tasks.push(self.toast(
+                            "Liên kết tin nhắn không tồn tại hoặc đã bị xóa.",
+                            ToastKind::Error,
+                        ));
+                    }
                 }
                 Task::batch(tasks)
             }
@@ -9237,13 +10169,16 @@ impl NativeApp {
                 warn!(
                     "load_chat_around(room_id={room_id}, target={target_message_id}) failed: {err}"
                 );
+                if self.state.highlighted_message_id.as_deref() == Some(target_message_id.as_str()) {
+                    self.state.highlighted_message_id = None;
+                }
                 if err.is_session_expired() {
                     self.transition_session_expired(err.to_string());
                     Task::none()
                 } else {
                     self.toast(
-                        format!("Không thể nhảy tới tin nhắn #{target_message_id}: {err}"),
-                        ToastKind::Warning,
+                        "Liên kết tin nhắn không tồn tại hoặc đã bị xóa.",
+                        ToastKind::Error,
                     )
                 }
             }
@@ -9955,7 +10890,7 @@ impl NativeApp {
             }
             if let Some(handle) = store
                 .media
-                .get_memory_handle_sized(&resolved, AVATAR_MAX_DECODED_DIMENSION)
+                .get_memory_handle_for_purpose(&resolved, MediaPurpose::Avatar)
             {
                 for k in keys {
                     self.state.media_inflight.remove(&k);
@@ -9974,16 +10909,16 @@ impl NativeApp {
                 async move {
                     let res = if let Some(http) = http_opt {
                         media
-                            .get_or_fetch_handle_sized_with_client(
+                            .get_or_fetch_handle_for_purpose_with_client(
                                 &url_to_fetch,
                                 &url_to_fetch,
                                 &http,
-                                AVATAR_MAX_DECODED_DIMENSION,
+                                MediaPurpose::Avatar,
                             )
                             .await
                     } else {
                         media
-                            .get_or_fetch_handle_sized(&url_to_fetch, AVATAR_MAX_DECODED_DIMENSION)
+                            .get_or_fetch_handle_for_purpose(&url_to_fetch, MediaPurpose::Avatar)
                             .await
                     };
                     match res {
@@ -10033,7 +10968,7 @@ impl NativeApp {
             if let Some(handle) = keys.iter().find_map(|k| {
                 store
                     .media
-                    .get_memory_handle_sized(k, AVATAR_MAX_DECODED_DIMENSION)
+                    .get_memory_handle_for_purpose(k, MediaPurpose::Avatar)
             }) {
                 for k in keys {
                     self.state.media_inflight.remove(&k);
@@ -10053,16 +10988,16 @@ impl NativeApp {
                     for url in &candidates {
                         let res = if let Some(ref http) = http_opt {
                             media
-                                .get_or_fetch_handle_sized_with_client(
+                                .get_or_fetch_handle_for_purpose_with_client(
                                     url,
                                     url,
                                     http,
-                                    AVATAR_MAX_DECODED_DIMENSION,
+                                    MediaPurpose::Avatar,
                                 )
                                 .await
                         } else {
                             media
-                                .get_or_fetch_handle_sized(url, AVATAR_MAX_DECODED_DIMENSION)
+                                .get_or_fetch_handle_for_purpose(url, MediaPurpose::Avatar)
                                 .await
                         };
                         match res {
@@ -10078,6 +11013,305 @@ impl NativeApp {
             ));
         }
         Task::batch(tasks)
+    }
+
+    /// Fetch official Chatwork animated emoticon/reaction GIFs (`emo_*.gif`) from `assets.chatwork.com`,
+    /// deduplicating against loaded handles and in-flight downloads.
+    fn fetch_animated_emoticons_by_filenames(
+        &mut self,
+        filenames: impl IntoIterator<Item = &'static str>,
+    ) -> Task<AppMsg> {
+        let Some(ref store) = self.storage else {
+            return Task::none();
+        };
+        let http = self
+            .client
+            .as_ref()
+            .map(|c| c.http_client().clone())
+            .unwrap_or_else(|| {
+                PUBLIC_ANIMATED_HTTP
+                    .get_or_init(|| {
+                        reqwest::Client::builder()
+                            .timeout(Duration::from_secs(15))
+                            .build()
+                            .unwrap_or_else(|_| reqwest::Client::new())
+                    })
+                    .clone()
+            });
+        let mut tasks = Vec::new();
+        let mut seen = HashSet::new();
+
+        for filename in filenames {
+            if filename.is_empty() || !seen.insert(filename) {
+                continue;
+            }
+            if self.state.animated_emoticons.contains_key(filename)
+                || self.animated_emoticons_inflight.contains(filename)
+            {
+                continue;
+            }
+            let url = format!("{}{filename}", bbcode::CHATWORK_EMOTICON_CDN_BASE);
+            if let Some(media) = store.media.get_memory_animated_gif(&url) {
+                self.state
+                    .animated_emoticons
+                    .insert(filename.to_string(), media);
+                continue;
+            }
+            self.animated_emoticons_inflight
+                .insert(filename.to_string());
+            let media_cache = store.media.clone();
+            let client = http.clone();
+            let fname = filename.to_string();
+            tasks.push(Task::perform(
+                async move {
+                    media_cache
+                        .get_or_fetch_animated_gif(&url, &client)
+                        .await
+                        .map_err(|e| e.to_string())
+                },
+                move |result| AppMsg::AnimatedEmoticonLoaded {
+                    filename: fname,
+                    result,
+                },
+            ));
+        }
+
+        if tasks.is_empty() {
+            Task::none()
+        } else {
+            Task::batch(tasks)
+        }
+    }
+
+    /// Prefetch all 50 official Chatwork animated emoticon/reaction GIFs (for emoji & extended reaction pickers).
+    fn fetch_all_official_animated_emoticons(&mut self) -> Task<AppMsg> {
+        let filenames = bbcode::CHATWORK_EMOTICONS
+            .iter()
+            .filter_map(|def| bbcode::emoticon_asset_filename_for_code(def.code));
+        self.fetch_animated_emoticons_by_filenames(filenames)
+    }
+
+    fn spawn_load_my_profile_detail(&mut self) -> Task<AppMsg> {
+        let Some(client) = self.client.clone() else {
+            return Task::none();
+        };
+        if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
+            s.profile_form.loading = true;
+            s.profile_form.error = None;
+        }
+        Task::perform(
+            async move {
+                client
+                    .get_my_profile_detail()
+                    .await
+                    .map_err(|e| e.to_string())
+            },
+            |result| AppMsg::Ui(UiMessage::MyProfileLoaded(result)),
+        )
+    }
+
+    fn sync_my_profile_from_account(
+        &mut self,
+        acc: &Account,
+        invalidate_media: bool,
+    ) -> Task<AppMsg> {
+        let base_url = self.state.host_url.clone();
+        let resolved_avatar = resolve_chatwork_asset_url(&base_url, &acc.avatar_image_url);
+        let resolved_cover = resolve_chatwork_cover_url(&base_url, &acc.cover_image_url);
+
+        if acc.account_id > 0 {
+            let mut next_me = self
+                .state
+                .my_profile
+                .clone()
+                .unwrap_or_else(|| api_account_to_ui(acc.clone(), &base_url));
+            next_me.account_id = acc.account_id;
+            if !acc.name.trim().is_empty() {
+                next_me.name = acc.name.clone();
+            }
+            next_me.chatwork_id = acc.chatwork_id.clone();
+            next_me.organization_name = acc.organization_name.clone();
+            next_me.department = acc.department.clone();
+            next_me.title = acc.title.clone();
+            if !resolved_avatar.is_empty() {
+                next_me.avatar_url = resolved_avatar.clone();
+            }
+            self.state.my_profile = Some(next_me.clone());
+
+            for c in &mut self.state.contacts {
+                if c.account_id == acc.account_id {
+                    if !acc.name.trim().is_empty() {
+                        c.name = acc.name.clone();
+                    }
+                    c.chatwork_id = acc.chatwork_id.clone();
+                    c.organization_name = acc.organization_name.clone();
+                    c.department = acc.department.clone();
+                    if !resolved_avatar.is_empty() {
+                        c.avatar_url = resolved_avatar.clone();
+                    }
+                }
+            }
+
+            let _ = self.upsert_known_account(acc);
+            self.backfill_all_from_known_accounts();
+
+            if let Some(ref store) = self.storage {
+                let db = store.db.clone();
+                let acc_clone = acc.clone();
+                tokio::spawn(async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = db.set_meta_json(crate::storage::META_MY_PROFILE, &acc_clone);
+                    })
+                    .await;
+                });
+            }
+        }
+
+        let mut tasks = Vec::new();
+        if !resolved_avatar.is_empty() {
+            if invalidate_media {
+                self.state.avatar_handles.remove(&resolved_avatar);
+                self.state.avatar_lru_seq.remove(&resolved_avatar);
+                self.state.media_inflight.remove(&resolved_avatar);
+                self.state.media_failed_at.remove(&resolved_avatar);
+                let raw_av = acc.avatar_image_url.trim().to_string();
+                if !raw_av.is_empty() {
+                    self.state.avatar_handles.remove(&raw_av);
+                    self.state.avatar_lru_seq.remove(&raw_av);
+                    self.state.media_inflight.remove(&raw_av);
+                    self.state.media_failed_at.remove(&raw_av);
+                }
+                if let Some(ref store) = self.storage {
+                    let media = store.media.clone();
+                    let av_key = resolved_avatar.clone();
+                    let http_opt = self.client.as_ref().map(|c| c.http_client().clone());
+                    let mut keys = vec![resolved_avatar.clone()];
+                    if !raw_av.is_empty() && raw_av != resolved_avatar {
+                        keys.push(raw_av);
+                    }
+                    for k in &keys {
+                        self.state.media_inflight.insert(k.clone());
+                    }
+                    tasks.push(Task::perform(
+                        async move {
+                            let _ = media.remove(&av_key).await;
+                            let res = if let Some(http) = http_opt {
+                                media
+                                    .get_or_fetch_handle_for_purpose_with_client(
+                                        &av_key,
+                                        &av_key,
+                                        &http,
+                                        MediaPurpose::Avatar,
+                                    )
+                                    .await
+                            } else {
+                                media
+                                    .get_or_fetch_handle_for_purpose(&av_key, MediaPurpose::Avatar)
+                                    .await
+                            };
+                            res.ok()
+                        },
+                        move |handle| AppMsg::MediaBatchLoaded { keys, handle },
+                    ));
+                }
+            } else {
+                tasks.push(self.fetch_media_urls(vec![resolved_avatar]));
+            }
+        }
+        if !resolved_cover.is_empty() {
+            tasks.push(self.fetch_profile_cover_url(&acc.cover_image_url, invalidate_media));
+        }
+
+        if tasks.is_empty() {
+            Task::none()
+        } else {
+            Task::batch(tasks)
+        }
+    }
+
+    /// Fetch profile cover banner (`800×250`) as an unmasked rectangular thumbnail handle
+    /// (`MediaPurpose::InlineThumbnail`, NEVER circular-masked as an avatar).
+    fn fetch_profile_cover_url(
+        &mut self,
+        raw_cover_url: &str,
+        force_refresh: bool,
+    ) -> Task<AppMsg> {
+        let Some(ref store) = self.storage else {
+            return Task::none();
+        };
+        let raw_trimmed = raw_cover_url.trim().to_string();
+        if raw_trimmed.is_empty() {
+            return Task::none();
+        }
+        let resolved = resolve_chatwork_cover_url(&self.state.host_url, &raw_trimmed);
+        if resolved.is_empty() {
+            return Task::none();
+        }
+        let mut keys = vec![resolved.clone()];
+        if raw_trimmed != resolved {
+            keys.push(raw_trimmed);
+        }
+        if force_refresh {
+            for k in &keys {
+                self.state.avatar_handles.remove(k);
+                self.state.avatar_lru_seq.remove(k);
+                self.state.media_inflight.remove(k);
+                self.state.media_failed_at.remove(k);
+            }
+        } else {
+            if !self.should_fetch_media_key(&resolved) {
+                return Task::none();
+            }
+            if let Some(handle) = store
+                .media
+                .get_memory_handle_for_purpose(&resolved, MediaPurpose::InlineThumbnail)
+            {
+                for k in keys {
+                    self.state.media_inflight.remove(&k);
+                    self.state.media_failed_at.remove(&k);
+                    self.state.insert_media_handle(k, handle.clone());
+                }
+                return Task::none();
+            }
+        }
+        for k in &keys {
+            self.state.media_inflight.insert(k.clone());
+        }
+        let media = store.media.clone();
+        let http_opt = self.client.as_ref().map(|c| c.http_client().clone());
+        let url_to_fetch = resolved;
+        Task::perform(
+            async move {
+                if force_refresh {
+                    let _ = media.remove(&url_to_fetch).await;
+                }
+                let res = if let Some(http) = http_opt {
+                    media
+                        .get_or_fetch_handle_for_purpose_with_client(
+                            &url_to_fetch,
+                            &url_to_fetch,
+                            &http,
+                            MediaPurpose::InlineThumbnail,
+                        )
+                        .await
+                } else {
+                    media
+                        .get_or_fetch_handle_for_purpose(
+                            &url_to_fetch,
+                            MediaPurpose::InlineThumbnail,
+                        )
+                        .await
+                };
+                match res {
+                    Ok(handle) => Some(handle),
+                    Err(err) => {
+                        debug!("Profile cover fetch failed for {url_to_fetch}: {err}");
+                        None
+                    }
+                }
+            },
+            move |handle| AppMsg::MediaBatchLoaded { keys, handle },
+        )
     }
 
     /// Upsert an API `Account` into `api_contacts` and `state.known_accounts`, returning a newly
@@ -10109,6 +11343,18 @@ impl NativeApp {
         }
         if !account.department.trim().is_empty() {
             api_entry.department = account.department.clone();
+        }
+        if !account.title.trim().is_empty() {
+            api_entry.title = account.title.clone();
+        }
+        if !account.introduction.trim().is_empty() {
+            api_entry.introduction = account.introduction.clone();
+        }
+        if !account.mail.trim().is_empty() {
+            api_entry.mail = account.mail.clone();
+        }
+        if !account.url.trim().is_empty() {
+            api_entry.url = account.url.clone();
         }
         if account.room_id.is_some() {
             api_entry.room_id = account.room_id;
@@ -10502,6 +11748,18 @@ impl NativeApp {
                 }
             }
         }
+        if let ActiveModal::GlobalSearch(ref mut gs) = self.state.active_modal {
+            for hit in &mut gs.results {
+                if let Some(acc) = self.state.known_accounts.get(&hit.account_id) {
+                    if !acc.name.trim().is_empty()
+                        && (hit.sender_name.trim().is_empty()
+                            || hit.sender_name.starts_with("User #"))
+                    {
+                        hit.sender_name = acc.name.clone();
+                    }
+                }
+            }
+        }
     }
 
     fn fetch_inline_file_media(
@@ -10715,6 +11973,10 @@ impl NativeApp {
         let mut tasks = Vec::new();
         if !avatar_urls.is_empty() {
             tasks.push(self.fetch_media_urls(avatar_urls));
+        }
+        let anim_filenames = collect_emoticon_filenames_from_messages(messages);
+        if !anim_filenames.is_empty() {
+            tasks.push(self.fetch_animated_emoticons_by_filenames(anim_filenames));
         }
         tasks.push(self.fetch_inline_media_for_messages(room_id, messages));
         Task::batch(tasks)
@@ -11292,13 +12554,14 @@ impl NativeApp {
 
     fn sync_active_theme(&mut self) {
         let all_custom = self.state.all_available_custom_themes();
-        let (_eff_id, name, pal) = theme::resolve_theme_palette(
+        let (eff_id, name, pal) = theme::resolve_theme_palette(
             &self.state.config.active_theme_id,
             self.state.config.theme_mode,
             self.state.system_is_dark,
             &all_custom,
         );
         theme::set_active_theme(&name, pal);
+        theme::set_chatwork_web_ui_mode(theme::theme_id_uses_web_ui(&eff_id, &all_custom));
     }
 
     fn reload_all_plugins(&mut self) {
@@ -12489,6 +13752,32 @@ fn build_plugin_template_vars_from_state(
     }
 }
 
+fn toggle_left_sidebar_collapsed(state: &mut NativeAppState) {
+    state.web_sidebar_collapsed = !state.web_sidebar_collapsed;
+    if state.web_sidebar_collapsed {
+        state.resizing_sidebar = false;
+        state.open_folder_menu_id = None;
+        state.web_category_dropdown_open = false;
+    }
+}
+
+fn apply_quick_toggle_theme(config: &mut AppConfig, currently_dark: bool) {
+    let current_id = config.active_theme_id.trim();
+    if current_id.eq_ignore_ascii_case("chatwork-web-100") {
+        config.active_theme_id = "chatwork-web-dark-100".to_string();
+        config.theme_mode = ThemeMode::Dark;
+    } else if current_id.eq_ignore_ascii_case("chatwork-web-dark-100") {
+        config.active_theme_id = "chatwork-web-100".to_string();
+        config.theme_mode = ThemeMode::Light;
+    } else if currently_dark {
+        config.active_theme_id = domain_themes::CHATWORK_LIGHT_ID.to_string();
+        config.theme_mode = ThemeMode::Light;
+    } else {
+        config.active_theme_id = domain_themes::CHATWORK_DARK_ID.to_string();
+        config.theme_mode = ThemeMode::Dark;
+    }
+}
+
 fn apply_legacy_theme_mode(config: &mut AppConfig, mode: ThemeMode) {
     config.theme_mode = mode;
     config.active_theme_id = match mode {
@@ -13538,6 +14827,7 @@ fn byte_offset_to_position(text: &str, byte_offset: usize) -> text_editor::Posit
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuiltinShortcutAction {
+    QuitApp,
     ZoomIn,
     ZoomOut,
     ZoomReset,
@@ -13557,6 +14847,35 @@ fn match_builtin_shortcut(
     kn: &str,
     active_modal: &ActiveModal,
 ) -> Option<BuiltinShortcutAction> {
+    match_builtin_shortcut_for_os(
+        cmd,
+        shift,
+        alt,
+        kn,
+        active_modal,
+        cfg!(target_os = "macos"),
+    )
+}
+
+fn match_builtin_shortcut_for_os(
+    cmd: bool,
+    shift: bool,
+    alt: bool,
+    kn: &str,
+    active_modal: &ActiveModal,
+    is_macos: bool,
+) -> Option<BuiltinShortcutAction> {
+    // macOS Quit (`Cmd+Q`): quits cleanly from any modal or login view unless actively recording a shortcut.
+    if is_macos && cmd && !shift && !alt && kn.eq_ignore_ascii_case("Q") {
+        let is_recording = matches!(
+            active_modal,
+            ActiveModal::Settings(s) if s.recording_shortcut.is_some()
+        );
+        if !is_recording {
+            return Some(BuiltinShortcutAction::QuitApp);
+        }
+        return None;
+    }
     // Zoom In: allow Shift so `Ctrl++` (`Ctrl+Shift+=`) and `Ctrl+NumpadAdd` work on US/VN keyboards!
     if cmd && !alt && matches!(kn, "=" | "+") {
         return Some(BuiltinShortcutAction::ZoomIn);
@@ -14077,6 +15396,392 @@ fn collect_account_ids_from_bbnodes(nodes: &[bbcode::BbNode], out: &mut Vec<u64>
                 collect_account_ids_from_bbnodes(body, out);
             }
             _ => {}
+        }
+    }
+}
+
+/// Guard room navigation so invalid or inaccessible `#!rid...` links never boot the user
+/// out of their current chat room.
+fn is_room_accessible_for_navigation(rooms: &[RoomItem], room_id: u64) -> bool {
+    if room_id == 0 {
+        return false;
+    }
+    rooms.is_empty() || rooms.iter().any(|r| r.room_id == room_id)
+}
+
+/// Validate a `load_chat_around` payload before redirecting to `room_id`/`target_message_id`.
+fn validate_jump_link_payload(
+    rooms: &[RoomItem],
+    room_id: u64,
+    target_message_id: &str,
+    messages: &[Message],
+) -> Result<(), &'static str> {
+    if !is_room_accessible_for_navigation(rooms, room_id) {
+        return Err(
+            "Liên kết không hợp lệ hoặc phòng chat không tồn tại / bạn không có quyền truy cập.",
+        );
+    }
+    if target_message_id.trim().is_empty()
+        || !messages.iter().any(|m| m.message_id == target_message_id)
+    {
+        return Err("Liên kết tin nhắn không tồn tại hoặc đã bị xóa.");
+    }
+    Ok(())
+}
+
+fn merge_validated_jump_messages(
+    messages_by_room: &mut HashMap<u64, Vec<ChatMessage>>,
+    room_id: u64,
+    incoming: Vec<ChatMessage>,
+) {
+    let entry = messages_by_room.entry(room_id).or_default();
+    let mut by_id: HashMap<String, ChatMessage> = entry
+        .drain(..)
+        .map(|m| (m.message_id.clone(), m))
+        .collect();
+    for m in incoming {
+        by_id.insert(m.message_id.clone(), m);
+    }
+    *entry = by_id.into_values().collect();
+    entry.sort_by_key(|m| (m.send_time, m.message_id.parse::<u64>().unwrap_or(0)));
+}
+
+fn delete_ai_recent_result_state(state: &mut NativeAppState, id: u64) -> bool {
+    let before = state.ai.recent_results.len();
+    state.ai.recent_results.retain(|e| e.id != id);
+    let removed = state.ai.recent_results.len() < before;
+    if state.ai.latest_result.as_ref().is_some_and(|r| r.id == id) {
+        state.ai.latest_result = None;
+    }
+    if state.ai.recent_results.is_empty() {
+        state.room_info.ai_show_recent = false;
+    }
+    removed
+}
+
+fn clear_ai_recent_results_state(state: &mut NativeAppState) {
+    state.ai.recent_results.clear();
+    state.ai.latest_result = None;
+    state.ai.error = None;
+    state.room_info.ai_show_recent = false;
+}
+
+fn apply_profile_field_change(
+    form: &mut MyProfileFormState,
+    field: ProfileField,
+    value: String,
+) {
+    form.error = None;
+    form.status = None;
+    match field {
+        ProfileField::Name => form.name = value,
+        ProfileField::ChatworkId => {
+            form.chatwork_id = value;
+            form.cwid_available = None;
+        }
+        ProfileField::OrganizationName => form.organization_name = value,
+        ProfileField::Department => form.department = value,
+        ProfileField::Title => form.title = value,
+        ProfileField::Address => form.address = value,
+        ProfileField::Url => form.url = value,
+        ProfileField::Mail => form.mail = value,
+        ProfileField::TelOrganization => form.tel_organization = value,
+        ProfileField::TelExtension => form.tel_extension = value,
+        ProfileField::TelMobile => form.tel_mobile = value,
+        ProfileField::Facebook => form.facebook = value,
+        ProfileField::Twitter => form.twitter = value,
+        ProfileField::Skype => form.skype = value,
+    }
+}
+
+fn apply_profile_privacy_change(
+    form: &mut MyProfileFormState,
+    field: ProfilePrivacyField,
+    scope: api_profile::ProfilePrivacyScope,
+) {
+    form.error = None;
+    form.status = None;
+    match field {
+        ProfilePrivacyField::OrganizationName => form.privacy.organization_name = scope,
+        ProfilePrivacyField::Department => form.privacy.department = scope,
+        ProfilePrivacyField::Title => form.privacy.title = scope,
+        ProfilePrivacyField::Address => form.privacy.address = scope,
+        ProfilePrivacyField::Url => form.privacy.url = scope,
+        ProfilePrivacyField::Mail => form.privacy.mail = scope,
+        ProfilePrivacyField::TelOrganization => form.privacy.tel_organization = scope,
+        ProfilePrivacyField::TelExtension => form.privacy.tel_extension = scope,
+        ProfilePrivacyField::TelMobile => form.privacy.tel_mobile = scope,
+        ProfilePrivacyField::Introduction => form.privacy.introduction = scope,
+        ProfilePrivacyField::Facebook => form.privacy.facebook = scope,
+        ProfilePrivacyField::Twitter => form.privacy.twitter = scope,
+        ProfilePrivacyField::Skype => form.privacy.skype = scope,
+    }
+}
+
+/// Returns `true` when the 80ms animation tick subscription should be active (animated GIFs
+/// loaded or any live spinner visible). Callers additionally gate on `window_focused && !window_hidden`
+/// so unfocused/minimized windows incur zero idle CPU.
+fn should_run_animation_tick_state(state: &NativeAppState) -> bool {
+    !state.animated_emoticons.is_empty()
+        || matches!(
+            state.sync_status,
+            SyncStatus::Connecting | SyncStatus::Reconnecting { .. }
+        )
+        || state.loading_room_messages
+        || state.ai.loading
+        || matches!(
+            state.active_modal,
+            ActiveModal::GlobalSearch(ref gs) if gs.loading
+        )
+        || matches!(
+            state.active_modal,
+            ActiveModal::MemberAction(ref ma) if ma.loading_profile
+        )
+        || matches!(
+            state.active_modal,
+            ActiveModal::Settings(ref s)
+                if s.profile_form.loading
+                    || s.profile_form.saving
+                    || s.profile_form.uploading_avatar
+                    || s.profile_form.uploading_cover
+                    || s.profile_form.checking_cwid
+        )
+        || matches!(
+            state.active_modal,
+            ActiveModal::Update(_)
+                if matches!(
+                    state.updater_status.phase,
+                    "checking" | "downloading" | "installing"
+                )
+        )
+}
+
+fn collect_emoticon_filenames_from_bbnodes(
+    nodes: &[bbcode::BbNode],
+    out: &mut Vec<&'static str>,
+) {
+    for node in nodes {
+        match node {
+            bbcode::BbNode::Emoticon { code, .. } => {
+                if let Some(filename) = bbcode::emoticon_asset_filename_for_code(code) {
+                    out.push(filename);
+                }
+            }
+            bbcode::BbNode::Quote { body, .. } | bbcode::BbNode::Task { body, .. } => {
+                collect_emoticon_filenames_from_bbnodes(body, out);
+            }
+            bbcode::BbNode::Info { title, body } => {
+                if let Some(t) = title {
+                    collect_emoticon_filenames_from_bbnodes(t, out);
+                }
+                collect_emoticon_filenames_from_bbnodes(body, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_emoticon_filenames_from_messages(messages: &[ChatMessage]) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    let mut seen: HashSet<&'static str> = HashSet::new();
+    let mut raw = Vec::new();
+    for m in messages {
+        raw.clear();
+        collect_emoticon_filenames_from_bbnodes(&m.parsed_nodes, &mut raw);
+        for f in raw.drain(..) {
+            if seen.insert(f) {
+                out.push(f);
+            }
+        }
+        for r in &m.reactions {
+            if let Some(f) = bbcode::emoticon_asset_filename_for_reaction(&r.reaction_type) {
+                if seen.insert(f) {
+                    out.push(f);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn build_member_action_modal_state(
+    state: &NativeAppState,
+    api_contacts: &HashMap<u64, Account>,
+    account_id: u64,
+    room_id: Option<u64>,
+    has_client: bool,
+) -> MemberActionModalState {
+    let my_id = state.my_account_id();
+    let me = state.my_profile.as_ref().filter(|p| p.account_id == account_id);
+    let known = state.known_accounts.get(&account_id);
+    let api_acc = api_contacts.get(&account_id);
+    let contact = state.contacts.iter().find(|c| c.account_id == account_id);
+    let room_member = room_id
+        .and_then(|rid| state.room_members.get(&rid))
+        .and_then(|list| list.iter().find(|m| m.account_id == account_id))
+        .or_else(|| {
+            state
+                .room_members
+                .values()
+                .find_map(|list| list.iter().find(|m| m.account_id == account_id))
+        });
+
+    let pick_str = |candidates: &[Option<&str>]| -> String {
+        candidates
+            .iter()
+            .flatten()
+            .map(|s| s.trim())
+            .find(|s| !s.is_empty())
+            .unwrap_or_default()
+            .to_string()
+    };
+
+    let name = [
+        me.map(|p| p.name.as_str()),
+        known.map(|c| c.name.as_str()),
+        api_acc.map(|a| a.name.as_str()),
+        contact.map(|c| c.name.as_str()),
+        room_member.map(|m| m.name.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .find(|s| !s.is_empty() && !s.starts_with("User #"))
+    .map(str::to_string)
+    .unwrap_or_else(|| state.resolve_account_name(account_id));
+
+    let chatwork_id = pick_str(&[
+        me.map(|p| p.chatwork_id.as_str()),
+        api_acc.map(|a| a.chatwork_id.as_str()),
+        known.map(|c| c.chatwork_id.as_str()),
+        contact.map(|c| c.chatwork_id.as_str()),
+        room_member.map(|m| m.chatwork_id.as_str()),
+    ]);
+    let organization_name = pick_str(&[
+        me.map(|p| p.organization_name.as_str()),
+        api_acc.map(|a| a.organization_name.as_str()),
+        known.map(|c| c.organization_name.as_str()),
+        contact.map(|c| c.organization_name.as_str()),
+        room_member.map(|m| m.organization_name.as_str()),
+    ]);
+    let department = pick_str(&[
+        me.map(|p| p.department.as_str()),
+        api_acc.map(|a| a.department.as_str()),
+        known.map(|c| c.department.as_str()),
+        contact.map(|c| c.department.as_str()),
+        room_member.map(|m| m.department.as_str()),
+    ]);
+    let title = pick_str(&[
+        me.map(|p| p.title.as_str()),
+        api_acc.map(|a| a.title.as_str()),
+    ]);
+    let introduction = pick_str(&[api_acc.map(|a| a.introduction.as_str())]);
+    let mail = pick_str(&[api_acc.map(|a| a.mail.as_str())]);
+    let url = pick_str(&[api_acc.map(|a| a.url.as_str())]);
+    let raw_avatar = pick_str(&[
+        me.map(|p| p.avatar_url.as_str()),
+        known.map(|c| c.avatar_url.as_str()),
+        api_acc.map(|a| a.avatar_image_url.as_str()),
+        contact.map(|c| c.avatar_url.as_str()),
+        room_member.map(|m| m.avatar_url.as_str()),
+    ]);
+    let avatar_url = resolve_chatwork_asset_url(&state.host_url, &raw_avatar);
+
+    let role = room_id.and_then(|rid| {
+        state
+            .room_members
+            .get(&rid)
+            .and_then(|list| list.iter().find(|m| m.account_id == account_id))
+            .map(|m| m.role)
+            .or_else(|| {
+                state
+                    .rooms
+                    .iter()
+                    .find(|r| r.room_id == rid)
+                    .and_then(|r| r.member_roles.get(&account_id).copied())
+            })
+    });
+
+    let direct_room_id = if my_id > 0 && account_id == my_id {
+        state
+            .rooms
+            .iter()
+            .find(|r| r.room_type == RoomType::My)
+            .map(|r| r.room_id)
+    } else {
+        state
+            .rooms
+            .iter()
+            .find(|r| {
+                r.room_type == RoomType::Direct
+                    && (r.direct_partner_id == Some(account_id)
+                        || r.member_ids.contains(&account_id))
+            })
+            .map(|r| r.room_id)
+            .or_else(|| contact.and_then(|c| c.room_id))
+            .or_else(|| known.and_then(|c| c.room_id))
+            .or_else(|| api_acc.and_then(|a| a.room_id))
+            .filter(|&rid| rid > 0)
+    };
+
+    MemberActionModalState {
+        account_id,
+        room_id,
+        name,
+        chatwork_id,
+        organization_name,
+        department,
+        title,
+        introduction,
+        mail,
+        url,
+        avatar_url,
+        role,
+        direct_room_id,
+        show_full_profile: false,
+        loading_profile: has_client,
+        error: None,
+    }
+}
+
+fn apply_loaded_account_to_member_modal(
+    modal: &mut MemberActionModalState,
+    acc: &Account,
+    resolved_avatar: &str,
+) {
+    modal.loading_profile = false;
+    modal.error = None;
+    let clean_name = acc.name.trim();
+    if !clean_name.is_empty() && !clean_name.starts_with("User #") {
+        modal.name = clean_name.to_string();
+    }
+    if !acc.chatwork_id.trim().is_empty() {
+        modal.chatwork_id = acc.chatwork_id.trim().to_string();
+    }
+    if !acc.organization_name.trim().is_empty() {
+        modal.organization_name = acc.organization_name.trim().to_string();
+    }
+    if !acc.department.trim().is_empty() {
+        modal.department = acc.department.trim().to_string();
+    }
+    if !acc.title.trim().is_empty() {
+        modal.title = acc.title.trim().to_string();
+    }
+    if !acc.introduction.trim().is_empty() {
+        modal.introduction = acc.introduction.trim().to_string();
+    }
+    if !acc.mail.trim().is_empty() {
+        modal.mail = acc.mail.trim().to_string();
+    }
+    if !acc.url.trim().is_empty() {
+        modal.url = acc.url.trim().to_string();
+    }
+    if !resolved_avatar.trim().is_empty() {
+        modal.avatar_url = resolved_avatar.trim().to_string();
+    }
+    if let Some(rid) = acc.room_id.filter(|&r| r > 0) {
+        if modal.direct_room_id.is_none() {
+            modal.direct_room_id = Some(rid);
         }
     }
 }
@@ -16181,5 +17886,470 @@ mod tests {
             2,
             "editing a message must preserve existing reactions when server response omits them"
         );
+    }
+
+    #[test]
+    fn animated_emoticon_pipeline_tick_gate_and_member_action_modal_work_cleanly() {
+        let mut st = NativeAppState::new(AppConfig::default());
+        assert_eq!(st.header_search_input_id, iced::widget::Id::new("thk_header_search_input"));
+        assert_eq!(st.global_search_input_id, iced::widget::Id::new("thk_global_search_input"));
+
+        // 1. Animation tick gate: idle = false; spinners / loaded animated emoticons = true
+        assert!(!should_run_animation_tick_state(&st));
+        st.sync_status = SyncStatus::Connecting;
+        assert!(should_run_animation_tick_state(&st));
+        st.sync_status = SyncStatus::Connected;
+        st.loading_room_messages = true;
+        assert!(should_run_animation_tick_state(&st));
+        st.loading_room_messages = false;
+        st.active_modal = ActiveModal::GlobalSearch(GlobalSearchModalState {
+            loading: true,
+            ..Default::default()
+        });
+        assert!(should_run_animation_tick_state(&st));
+        st.active_modal = ActiveModal::MemberAction(MemberActionModalState {
+            account_id: 200002,
+            loading_profile: true,
+            ..Default::default()
+        });
+        assert!(should_run_animation_tick_state(&st));
+        st.active_modal = ActiveModal::None;
+        assert!(!should_run_animation_tick_state(&st));
+
+        // 2. Animated frame lookup by reaction key & emoticon code + smooth spin radians
+        let h0 = iced::widget::image::Handle::from_rgba(1, 1, vec![255, 0, 0, 255]);
+        let h1 = iced::widget::image::Handle::from_rgba(1, 1, vec![0, 255, 0, 255]);
+        st.animated_emoticons.insert(
+            "emo_roger.gif".to_string(),
+            AnimatedMedia {
+                frames: vec![
+                    crate::storage::media_cache::AnimatedFrame {
+                        handle: h0.clone(),
+                        delay_ms: 100,
+                    },
+                    crate::storage::media_cache::AnimatedFrame {
+                        handle: h1.clone(),
+                        delay_ms: 100,
+                    },
+                ],
+                width: 1,
+                height: 1,
+                total_duration_ms: 200,
+            },
+        );
+        assert!(should_run_animation_tick_state(&st));
+        st.animation_elapsed_ms = 20;
+        assert_eq!(
+            st.animated_icon_frame_for_reaction("roger").unwrap().id(),
+            h0.id()
+        );
+        assert_eq!(
+            st.animated_icon_frame_for_code("(roger)").unwrap().id(),
+            h0.id()
+        );
+        st.animation_elapsed_ms = 120;
+        assert_eq!(
+            st.animated_icon_frame_for_reaction("ROGER").unwrap().id(),
+            h1.id()
+        );
+        st.animation_elapsed_ms = 600;
+        assert!((st.animation_spin_radians().0 - std::f32::consts::PI).abs() < 1e-4);
+
+        // 3. Collect emoticon & reaction filenames from nested BBCode + reactions
+        let mut msg = ChatMessage {
+            message_id: "100".to_string(),
+            room_id: 50,
+            body: "Hi :) [qt][qtmeta aid=200002 time=1]Thanks (bow)[/qt]".to_string(),
+            reactions: vec![ReactionItem {
+                reaction_type: "moreSmile".to_string(),
+                emoji: "😄".to_string(),
+                count: 1,
+                reacted_by_me: false,
+                account_ids: vec![200002],
+            }],
+            ..Default::default()
+        };
+        msg.refresh_parsed_bbcode();
+        let files = collect_emoticon_filenames_from_messages(&[msg]);
+        assert!(files.contains(&"emo_smile.gif"));
+        assert!(files.contains(&"emo_bow.gif"));
+        assert!(files.contains(&"emo_more_smile.gif"));
+
+        // 4. MemberActionModalState hydration from known_accounts, rooms, and loaded profile
+        st.my_profile = Some(UserProfile {
+            account_id: 100001,
+            name: "Me".to_string(),
+            ..Default::default()
+        });
+        st.rooms.push(RoomItem {
+            room_id: 900,
+            room_type: RoomType::My,
+            ..Default::default()
+        });
+        st.rooms.push(RoomItem {
+            room_id: 901,
+            room_type: RoomType::Direct,
+            direct_partner_id: Some(200002),
+            ..Default::default()
+        });
+        st.room_members.insert(
+            777,
+            vec![RoomMember {
+                account_id: 200002,
+                name: "Bob".to_string(),
+                role: RoomRole::Admin,
+                ..Default::default()
+            }],
+        );
+        let self_modal =
+            build_member_action_modal_state(&st, &HashMap::new(), 100001, Some(777), false);
+        assert_eq!(self_modal.direct_room_id, Some(900));
+
+        let mut peer_modal =
+            build_member_action_modal_state(&st, &HashMap::new(), 200002, Some(777), true);
+        assert_eq!(peer_modal.name, "Bob");
+        assert_eq!(peer_modal.role, Some(RoomRole::Admin));
+        assert_eq!(peer_modal.direct_room_id, Some(901));
+        assert!(peer_modal.loading_profile);
+
+        let full_acc = Account {
+            account_id: 200002,
+            name: "Bob Nguyen".to_string(),
+            chatwork_id: "bob_dev".to_string(),
+            organization_name: "THK".to_string(),
+            department: "Engineering".to_string(),
+            title: "Lead".to_string(),
+            introduction: "Rust builder".to_string(),
+            mail: "bob@example.com".to_string(),
+            url: "https://example.com".to_string(),
+            avatar_image_url: "/avatar/bob.jpg".to_string(),
+            room_id: Some(901),
+            ..Default::default()
+        };
+        apply_loaded_account_to_member_modal(
+            &mut peer_modal,
+            &full_acc,
+            "https://appdata.chatwork.com/avatar/bob.jpg",
+        );
+        assert!(!peer_modal.loading_profile);
+        assert_eq!(peer_modal.name, "Bob Nguyen");
+        assert_eq!(peer_modal.chatwork_id, "bob_dev");
+        assert_eq!(peer_modal.title, "Lead");
+        assert_eq!(peer_modal.introduction, "Rust builder");
+        assert_eq!(peer_modal.mail, "bob@example.com");
+        assert_eq!(peer_modal.url, "https://example.com");
+        assert_eq!(
+            peer_modal.avatar_url,
+            "https://appdata.chatwork.com/avatar/bob.jpg"
+        );
+    }
+
+    #[test]
+    fn broken_jump_link_guard_preserves_active_room_and_ai_history_deletion_works() {
+        // 1. Room accessibility & pre-redirect jump link validation
+        let mut st = NativeAppState::new(AppConfig::default());
+        st.rooms.push(RoomItem {
+            room_id: 100,
+            name: "Active Room".to_string(),
+            ..Default::default()
+        });
+        st.active_room_id = Some(100);
+
+        // Unknown room_id or room_id == 0 must be rejected without touching active_room_id
+        assert!(!is_room_accessible_for_navigation(&st.rooms, 0));
+        assert!(!is_room_accessible_for_navigation(&st.rooms, 423665366));
+        assert!(is_room_accessible_for_navigation(&st.rooms, 100));
+        assert_eq!(st.active_room_id, Some(100));
+
+        // Valid room but missing target_message_id in `load_chat_around` response -> rejected, stays in room 100
+        let sample_msg = Message {
+            message_id: "1111".to_string(),
+            room_id: 100,
+            account_id: 100001,
+            body: "Hello".to_string(),
+            send_time: 1_700_000_000,
+            update_time: 0,
+            reactions: Vec::new(),
+            is_deleted: false,
+            is_bookmarked: false,
+        };
+        assert!(validate_jump_link_payload(
+            &st.rooms,
+            423665366,
+            "2185653120070463488",
+            std::slice::from_ref(&sample_msg)
+        )
+        .is_err());
+        assert!(validate_jump_link_payload(
+            &st.rooms,
+            100,
+            "2185653120070463488",
+            std::slice::from_ref(&sample_msg)
+        )
+        .is_err());
+        assert_eq!(st.active_room_id, Some(100));
+
+        // Valid room + target_message_id present -> passes validation and merges chronologically
+        assert!(validate_jump_link_payload(
+            &st.rooms,
+            100,
+            "1111",
+            std::slice::from_ref(&sample_msg)
+        )
+        .is_ok());
+        merge_validated_jump_messages(
+            &mut st.messages_by_room,
+            100,
+            vec![
+                ChatMessage {
+                    message_id: "1112".to_string(),
+                    room_id: 100,
+                    send_time: 1_700_000_010,
+                    ..Default::default()
+                },
+                ChatMessage {
+                    message_id: "1111".to_string(),
+                    room_id: 100,
+                    send_time: 1_700_000_000,
+                    ..Default::default()
+                },
+            ],
+        );
+        assert_eq!(st.messages_by_room[&100].len(), 2);
+        assert_eq!(st.messages_by_room[&100][0].message_id, "1111");
+        assert_eq!(st.messages_by_room[&100][1].message_id, "1112");
+
+        // 2. AI result history single-entry deletion & full clear
+        let e1 = AiResultEntry {
+            id: 1,
+            room_id: 100,
+            room_name: "Active Room".to_string(),
+            title: "Tóm tắt".to_string(),
+            content: "Summary 1".to_string(),
+            provider_label: "Gemini".to_string(),
+            model: "gemini-2.5-flash".to_string(),
+            created_at: 1_700_000_000,
+            latency_ms: 120,
+            insertable: false,
+        };
+        let e2 = AiResultEntry {
+            id: 2,
+            room_id: 100,
+            room_name: "Active Room".to_string(),
+            title: "Soạn phản hồi".to_string(),
+            content: "Draft 2".to_string(),
+            provider_label: "Gemini".to_string(),
+            model: "gemini-2.5-flash".to_string(),
+            created_at: 1_700_000_300,
+            latency_ms: 150,
+            insertable: true,
+        };
+        st.ai.recent_results = vec![e2.clone(), e1.clone()];
+        st.ai.latest_result = Some(e2.clone());
+        st.room_info.ai_show_recent = true;
+
+        // Deleting non-latest entry preserves latest_result & keeps drawer open
+        assert!(delete_ai_recent_result_state(&mut st, 1));
+        assert_eq!(st.ai.recent_results.len(), 1);
+        assert_eq!(st.ai.latest_result.as_ref().map(|r| r.id), Some(2));
+        assert!(st.room_info.ai_show_recent);
+
+        // Deleting last entry clears matching latest_result and closes recent drawer
+        assert!(delete_ai_recent_result_state(&mut st, 2));
+        assert!(st.ai.recent_results.is_empty());
+        assert!(st.ai.latest_result.is_none());
+        assert!(!st.room_info.ai_show_recent);
+
+        // Clearing all history empties recent_results, latest_result, error, and ai_show_recent
+        st.ai.recent_results = vec![e2.clone(), e1];
+        st.ai.latest_result = Some(e2);
+        st.ai.error = Some("stale err".to_string());
+        st.room_info.ai_show_recent = true;
+        clear_ai_recent_results_state(&mut st);
+        assert!(st.ai.recent_results.is_empty());
+        assert!(st.ai.latest_result.is_none());
+        assert!(st.ai.error.is_none());
+        assert!(!st.room_info.ai_show_recent);
+    }
+
+    #[test]
+    fn macos_cmd_q_builtin_shortcut_quits_from_any_modal_without_hijacking_windows() {
+        let settings_open = ActiveModal::Settings(SettingsModalState::default());
+        let mut recording_state = SettingsModalState::default();
+        recording_state.recording_shortcut = Some("info".to_string());
+        let settings_recording = ActiveModal::Settings(recording_state);
+
+        // macOS: Cmd+Q matches QuitApp across workspace, Settings, and About modals
+        assert_eq!(
+            match_builtin_shortcut_for_os(true, false, false, "Q", &ActiveModal::None, true),
+            Some(BuiltinShortcutAction::QuitApp)
+        );
+        assert_eq!(
+            match_builtin_shortcut_for_os(true, false, false, "Q", &settings_open, true),
+            Some(BuiltinShortcutAction::QuitApp)
+        );
+        assert_eq!(
+            match_builtin_shortcut_for_os(true, false, false, "Q", &ActiveModal::About, true),
+            Some(BuiltinShortcutAction::QuitApp)
+        );
+        // Respects active shortcut recording & modifier specificity
+        assert_eq!(
+            match_builtin_shortcut_for_os(true, false, false, "Q", &settings_recording, true),
+            None
+        );
+        assert_eq!(
+            match_builtin_shortcut_for_os(true, true, false, "Q", &ActiveModal::None, true),
+            None
+        );
+        // Non-macOS (Windows/Linux): Ctrl+Q is never hijacked
+        assert_eq!(
+            match_builtin_shortcut_for_os(true, false, false, "Q", &ActiveModal::None, false),
+            None
+        );
+        assert_eq!(
+            match_builtin_shortcut_for_os(true, false, false, "Q", &settings_open, false),
+            None
+        );
+    }
+
+    #[test]
+    fn quick_toggle_theme_preserves_chatwork_web_100_ui_mode_pair() {
+        let mut cfg = AppConfig::default();
+
+        // Chatwork Web 100% Light <-> Chatwork Web Dark 100% toggle preserves Web UI mode
+        cfg.active_theme_id = "chatwork-web-100".to_string();
+        cfg.theme_mode = ThemeMode::Light;
+        apply_quick_toggle_theme(&mut cfg, false);
+        assert_eq!(cfg.active_theme_id, "chatwork-web-dark-100");
+        assert_eq!(cfg.theme_mode, ThemeMode::Dark);
+
+        apply_quick_toggle_theme(&mut cfg, true);
+        assert_eq!(cfg.active_theme_id, "chatwork-web-100");
+        assert_eq!(cfg.theme_mode, ThemeMode::Light);
+
+        // Non-Web-UI themes keep classic Chatwork Light <-> Chatwork Dark toggle behavior
+        cfg.active_theme_id = "tokyo-night".to_string();
+        cfg.theme_mode = ThemeMode::Dark;
+        apply_quick_toggle_theme(&mut cfg, true);
+        assert_eq!(cfg.active_theme_id, domain_themes::CHATWORK_LIGHT_ID);
+        assert_eq!(cfg.theme_mode, ThemeMode::Light);
+
+        apply_quick_toggle_theme(&mut cfg, false);
+        assert_eq!(cfg.active_theme_id, domain_themes::CHATWORK_DARK_ID);
+        assert_eq!(cfg.theme_mode, ThemeMode::Dark);
+    }
+
+    #[test]
+    fn my_profile_form_state_sync_field_edits_privacy_and_tick_gate_work_cleanly() {
+        let mut form = MyProfileFormState::default();
+        let profile = UserProfile {
+            account_id: 100001,
+            name: "Seed Name".to_string(),
+            chatwork_id: "seed_cwid".to_string(),
+            organization_name: "Seed Org".to_string(),
+            department: "Dev".to_string(),
+            title: "Engineer".to_string(),
+            avatar_url: String::new(),
+        };
+        form.seed_from_user(&profile);
+        assert_eq!(form.name, "Seed Name");
+        assert_eq!(form.chatwork_id, "seed_cwid");
+        assert_eq!(form.cwid_original, "seed_cwid");
+
+        let detail = api_profile::MyProfileDetail {
+            account: Account {
+                account_id: 100001,
+                name: "Alice".to_string(),
+                chatwork_id: "alice_cw".to_string(),
+                organization_name: "THK".to_string(),
+                department: "Platform".to_string(),
+                title: "Lead".to_string(),
+                address: "Tokyo".to_string(),
+                url: "https://example.com".to_string(),
+                introduction: "Hello Chatwork".to_string(),
+                mail: "alice@example.com".to_string(),
+                tel_organization: "03-0000-0000".to_string(),
+                tel_extension: "101".to_string(),
+                tel_mobile: "090-0000-0000".to_string(),
+                facebook: "alice.fb".to_string(),
+                twitter: "alice_tw".to_string(),
+                skype: "alice.sk".to_string(),
+                cover_image_url: "cover_123.jpg".to_string(),
+                ..Default::default()
+            },
+            allow_search: true,
+            privacy: api_profile::ProfilePrivacySettings {
+                mail: api_profile::ProfilePrivacyScope::Contact,
+                avatar: api_profile::ProfilePrivacyScope::Public,
+                ..Default::default()
+            },
+            uneditable_items: vec!["orgname".to_string(), "Department".to_string()],
+        };
+        form.apply_detail(&detail);
+        assert!(form.loaded);
+        assert!(!form.loading);
+        assert!(form.allow_search);
+        assert!(form.is_editable("name"));
+        assert!(!form.is_editable("orgname"));
+        assert!(!form.is_editable("department"));
+        assert_eq!(form.privacy.mail, api_profile::ProfilePrivacyScope::Contact);
+
+        // Editing Chatwork ID clears prior availability check result
+        form.cwid_available = Some(true);
+        apply_profile_field_change(&mut form, ProfileField::ChatworkId, "alice_new".to_string());
+        assert_eq!(form.chatwork_id, "alice_new");
+        assert_eq!(form.cwid_available, None);
+
+        // Updating privacy field & converting to UpdateMyProfileRequest
+        apply_profile_privacy_change(
+            &mut form,
+            ProfilePrivacyField::Introduction,
+            api_profile::ProfilePrivacyScope::Contact,
+        );
+        let req = form.to_update_request("Updated bio".to_string());
+        assert_eq!(req.name, "Alice");
+        assert_eq!(req.chatwork_id, "alice_new");
+        assert_eq!(req.introduction, "Updated bio");
+        assert!(req.allow_search);
+        assert_eq!(
+            req.privacy.introduction,
+            api_profile::ProfilePrivacyScope::Contact
+        );
+        assert!(api_profile::validate_profile_request(&req).is_ok());
+
+        // Animation tick gate activates while profile form is loading/saving
+        let mut st = NativeAppState::new(AppConfig::default());
+        let mut settings = SettingsModalState::default();
+        settings.profile_form.saving = true;
+        st.active_modal = ActiveModal::Settings(settings);
+        assert!(should_run_animation_tick_state(&st));
+    }
+
+    #[test]
+    fn collapsing_left_sidebar_widens_center_pane_across_all_themes() {
+        let mut cfg = AppConfig::default();
+        cfg.sidebar_width = 280.0;
+        cfg.right_panel_width = 300.0;
+        cfg.show_right_panel = true;
+        let mut st = NativeAppState::new(cfg);
+        st.window_size = Size::new(1280.0, 820.0);
+
+        let before_sb = st.effective_sidebar_width();
+        let before_center = st.effective_center_width();
+        assert!(!st.web_sidebar_collapsed);
+        assert!((before_sb - 280.0).abs() < 0.01);
+
+        toggle_left_sidebar_collapsed(&mut st);
+        assert!(st.web_sidebar_collapsed);
+        assert!((st.effective_sidebar_width() - 0.0).abs() < 0.01);
+        assert!(
+            (st.effective_center_width() - (before_center + before_sb + 4.0)).abs() < 0.01,
+            "collapsing left sidebar must widen center pane by sidebar_width + 4px splitter"
+        );
+
+        toggle_left_sidebar_collapsed(&mut st);
+        assert!(!st.web_sidebar_collapsed);
+        assert!((st.effective_sidebar_width() - before_sb).abs() < 0.01);
+        assert!((st.effective_center_width() - before_center).abs() < 0.01);
     }
 }

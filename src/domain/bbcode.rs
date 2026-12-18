@@ -140,9 +140,140 @@ pub const CHATWORK_EMOTICONS: &[EmoticonDef] = &[
     EmoticonDef { code: "(beer)", emoji: "🍺", label: "Beer" },
     EmoticonDef { code: "(handshake)", emoji: "🤝", label: "Handshake" },
     EmoticonDef { code: "(y)", emoji: "👍", label: "Yes" },
-    EmoticonDef { code: "(n)", emoji: "👎", label: "No" },
-    EmoticonDef { code: "(ok)", emoji: "👌", label: "OK" },
+    EmoticonDef { code: "(ec14)", emoji: "👔", label: "CEO" },
 ];
+
+/// Public Chatwork CDN base URL serving official `40x40` animated GIF emoticon & reaction assets.
+pub const CHATWORK_EMOTICON_CDN_BASE: &str = "https://assets.chatwork.com/images/emoticon2x/";
+
+/// Resolve an official Chatwork reaction key (50 official keys + aliases, case-insensitive)
+/// to its official animated GIF filename under `CHATWORK_EMOTICON_CDN_BASE`.
+pub fn emoticon_asset_filename_for_reaction(key: &str) -> Option<&'static str> {
+    match key.trim().to_ascii_lowercase().as_str() {
+        "smile" => Some("emo_smile.gif"),
+        "sad" => Some("emo_sad.gif"),
+        "moresmile" | "more_smile" => Some("emo_more_smile.gif"),
+        "lucky" => Some("emo_lucky.gif"),
+        "surprise" => Some("emo_surprise.gif"),
+        "wink" => Some("emo_wink.gif"),
+        "tears" | "cry" => Some("emo_tears.gif"),
+        "sweat" => Some("emo_sweat.gif"),
+        "mumu" => Some("emo_mumu.gif"),
+        "kiss" => Some("emo_kiss.gif"),
+        "tongueout" => Some("emo_tongueout.gif"),
+        "blush" => Some("emo_blush.gif"),
+        "wonder" => Some("emo_wonder.gif"),
+        "snooze" => Some("emo_snooze.gif"),
+        "love" | "inlove" => Some("emo_love.gif"),
+        "grin" => Some("emo_grin.gif"),
+        "talk" => Some("emo_talk.gif"),
+        "yawn" => Some("emo_yawn.gif"),
+        "puke" => Some("emo_puke.gif"),
+        "ikemen" | "emo" => Some("emo_ikemen.gif"),
+        "otaku" => Some("emo_otaku.gif"),
+        "ninmari" => Some("emo_ninmari.gif"),
+        "nod" => Some("emo_nod.gif"),
+        "shake" => Some("emo_shake.gif"),
+        "wrysmile" | "wry_smile" => Some("emo_wry_smile.gif"),
+        "whew" => Some("emo_whew.gif"),
+        "clap" => Some("emo_clap.gif"),
+        "bow" => Some("emo_bow.gif"),
+        "roger" => Some("emo_roger.gif"),
+        "muscle" | "flex" => Some("emo_muscle.gif"),
+        "dance" => Some("emo_dance.gif"),
+        "komanechi" => Some("emo_komanechi.gif"),
+        "gogo" => Some("emo_gogo.gif"),
+        "think" => Some("emo_think.gif"),
+        "please" => Some("emo_please.gif"),
+        "quick" => Some("emo_quick.gif"),
+        "anger" => Some("emo_anger.gif"),
+        "devil" => Some("emo_devil.gif"),
+        "lightbulb" => Some("emo_lightbulb.gif"),
+        "star" => Some("emo_star.gif"),
+        "heart" | "h" => Some("emo_heart.gif"),
+        "flower" | "f" => Some("emo_flower.gif"),
+        "cracker" => Some("emo_cracker.gif"),
+        "eat" => Some("emo_eat.gif"),
+        "cake" => Some("emo_cake.gif"),
+        "coffee" => Some("emo_coffee.gif"),
+        "beer" => Some("emo_beer.gif"),
+        "handshake" => Some("emo_handshake.gif"),
+        "yes" | "y" => Some("emo_yes.gif"),
+        "ec14" | "ceo" => Some("emo_ceo.gif"),
+        _ => None,
+    }
+}
+
+/// Resolve any official Chatwork BBCode emoticon code (e.g. `":)"`, `":D"`, `"(roger)"`, `"(F)"`)
+/// to its official animated GIF filename under `CHATWORK_EMOTICON_CDN_BASE`.
+pub fn emoticon_asset_filename_for_code(code: &str) -> Option<&'static str> {
+    match code.trim().to_ascii_lowercase().as_str() {
+        ":)" => Some("emo_smile.gif"),
+        ":(" => Some("emo_sad.gif"),
+        ":d" => Some("emo_more_smile.gif"),
+        "8-)" => Some("emo_lucky.gif"),
+        ":o" => Some("emo_surprise.gif"),
+        ";)" => Some("emo_wink.gif"),
+        ";(" => Some("emo_tears.gif"),
+        "(sweat)" => Some("emo_sweat.gif"),
+        ":|" => Some("emo_mumu.gif"),
+        ":*" => Some("emo_kiss.gif"),
+        ":p" => Some("emo_tongueout.gif"),
+        "(blush)" => Some("emo_blush.gif"),
+        ":^)" => Some("emo_wonder.gif"),
+        "|-)" => Some("emo_snooze.gif"),
+        "(inlove)" => Some("emo_love.gif"),
+        "]:)" => Some("emo_grin.gif"),
+        "(talk)" => Some("emo_talk.gif"),
+        "(yawn)" => Some("emo_yawn.gif"),
+        "(puke)" => Some("emo_puke.gif"),
+        "(emo)" => Some("emo_ikemen.gif"),
+        "8-|" => Some("emo_otaku.gif"),
+        ":#)" => Some("emo_ninmari.gif"),
+        "(nod)" => Some("emo_nod.gif"),
+        "(shake)" => Some("emo_shake.gif"),
+        "(^^;)" => Some("emo_wry_smile.gif"),
+        "(whew)" => Some("emo_whew.gif"),
+        "(clap)" => Some("emo_clap.gif"),
+        "(bow)" => Some("emo_bow.gif"),
+        "(roger)" => Some("emo_roger.gif"),
+        "(flex)" => Some("emo_muscle.gif"),
+        "(dance)" => Some("emo_dance.gif"),
+        "(:/)" => Some("emo_komanechi.gif"),
+        "(gogo)" => Some("emo_gogo.gif"),
+        "(think)" => Some("emo_think.gif"),
+        "(please)" => Some("emo_please.gif"),
+        "(quick)" => Some("emo_quick.gif"),
+        "(anger)" => Some("emo_anger.gif"),
+        "(devil)" => Some("emo_devil.gif"),
+        "(lightbulb)" => Some("emo_lightbulb.gif"),
+        "(*)" => Some("emo_star.gif"),
+        "(h)" => Some("emo_heart.gif"),
+        "(f)" => Some("emo_flower.gif"),
+        "(cracker)" => Some("emo_cracker.gif"),
+        "(eat)" => Some("emo_eat.gif"),
+        "(^)" => Some("emo_cake.gif"),
+        "(coffee)" => Some("emo_coffee.gif"),
+        "(beer)" => Some("emo_beer.gif"),
+        "(handshake)" => Some("emo_handshake.gif"),
+        "(y)" => Some("emo_yes.gif"),
+        "(ec14)" => Some("emo_ceo.gif"),
+        _ => None,
+    }
+}
+
+/// Build the full public CDN URL for an official Chatwork animated reaction icon.
+#[cfg(test)]
+pub fn emoticon_cdn_url_for_reaction(key: &str) -> Option<String> {
+    emoticon_asset_filename_for_reaction(key)
+        .map(|file| format!("{CHATWORK_EMOTICON_CDN_BASE}{file}"))
+}
+
+/// Build the full public CDN URL for an official Chatwork animated BBCode emoticon code.
+#[cfg(test)]
+pub fn emoticon_cdn_url_for_code(code: &str) -> Option<String> {
+    emoticon_asset_filename_for_code(code).map(|file| format!("{CHATWORK_EMOTICON_CDN_BASE}{file}"))
+}
 
 /// Map any official Chatwork Web reaction key (49 live `all_reaction_types` keys + legacy aliases)
 /// case-insensitively to its display emoji.
@@ -200,6 +331,7 @@ pub fn reaction_emoji(key: &str) -> &str {
         "devil" => "👿",
         "flower" => "🌸",
         "eat" => "🍽️",
+        "ec14" | "ceo" => "👔",
         // Legacy / fallback aliases
         "ok" => "👌",
         "check" | "done" => "✅",
@@ -1578,5 +1710,82 @@ mod tests {
             to_plain_text_resolved("[rp aid=77 to=10-20]Bob Tran\nThanks!", "en", resolver),
             "RE Bob Tran\nThanks!"
         );
+    }
+
+    #[test]
+    fn maps_all_official_reactions_and_emoticon_codes_to_chatwork_cdn_gifs() {
+        let all_50_reactions = [
+            "smile", "sad", "moreSmile", "lucky", "surprise", "wink", "tears", "sweat", "mumu",
+            "kiss", "tongueout", "blush", "wonder", "snooze", "love", "grin", "talk", "yawn",
+            "puke", "ikemen", "otaku", "ninmari", "nod", "shake", "wrySmile", "whew", "clap",
+            "bow", "roger", "muscle", "dance", "komanechi", "gogo", "think", "please", "quick",
+            "anger", "devil", "lightbulb", "star", "heart", "flower", "cracker", "eat", "cake",
+            "coffee", "beer", "handshake", "yes", "ec14",
+        ];
+        assert_eq!(all_50_reactions.len(), 50);
+
+        for key in all_50_reactions {
+            let url = emoticon_cdn_url_for_reaction(key)
+                .unwrap_or_else(|| panic!("missing CDN URL for reaction '{key}'"));
+            assert!(
+                url.starts_with(CHATWORK_EMOTICON_CDN_BASE) && url.ends_with(".gif"),
+                "unexpected reaction CDN URL for '{key}': {url}"
+            );
+            assert_eq!(
+                Some(url),
+                emoticon_cdn_url_for_reaction(&key.to_ascii_uppercase()),
+                "reaction CDN URL lookup must be case-insensitive for '{key}'"
+            );
+        }
+
+        // Spot-check non-obvious filenames from live index.js
+        assert_eq!(
+            emoticon_asset_filename_for_reaction("moreSmile"),
+            Some("emo_more_smile.gif")
+        );
+        assert_eq!(
+            emoticon_asset_filename_for_reaction("wrySmile"),
+            Some("emo_wry_smile.gif")
+        );
+        assert_eq!(
+            emoticon_asset_filename_for_reaction("ec14"),
+            Some("emo_ceo.gif")
+        );
+        assert_eq!(emoticon_asset_filename_for_reaction("unknown_xyz"), None);
+
+        // Every single entry in CHATWORK_EMOTICONS must resolve to a valid CDN GIF URL
+        assert_eq!(CHATWORK_EMOTICONS.len(), 50);
+        for def in CHATWORK_EMOTICONS {
+            let url = emoticon_cdn_url_for_code(def.code)
+                .unwrap_or_else(|| panic!("missing CDN URL for emoticon code '{}'", def.code));
+            assert!(
+                url.starts_with("https://assets.chatwork.com/images/emoticon2x/emo_")
+                    && url.ends_with(".gif"),
+                "unexpected emoticon CDN URL for '{}': {url}",
+                def.code
+            );
+        }
+
+        assert_eq!(
+            emoticon_asset_filename_for_code(":D"),
+            Some("emo_more_smile.gif")
+        );
+        assert_eq!(
+            emoticon_asset_filename_for_code("(^^;)"),
+            Some("emo_wry_smile.gif")
+        );
+        assert_eq!(
+            emoticon_asset_filename_for_code("(flex)"),
+            Some("emo_muscle.gif")
+        );
+        assert_eq!(
+            emoticon_asset_filename_for_code("(ec14)"),
+            Some("emo_ceo.gif")
+        );
+        assert_eq!(
+            emoticon_asset_filename_for_code("(F)"),
+            Some("emo_flower.gif")
+        );
+        assert_eq!(emoticon_asset_filename_for_code("not_an_emo"), None);
     }
 }

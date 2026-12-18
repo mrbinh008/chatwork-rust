@@ -57,19 +57,135 @@ fn folder_row_height(compact: bool) -> f32 {
     }
 }
 
+/// Returns `(row_height, avatar_size, font_px)` for a sidebar room row for an explicit UI mode.
+/// Uses crisp integer font sizes (`12.0` / `13.0`) to avoid subpixel aliasing on Windows DX12.
+fn room_row_metrics_for_mode(compact: bool, web_ui: bool) -> (f32, f32, f32) {
+    if web_ui {
+        if compact {
+            (28.0, 20.0, 12.0)
+        } else {
+            (34.0, 26.0, 13.0)
+        }
+    } else if compact {
+        (26.0, 18.0, 12.0)
+    } else {
+        (30.0, 22.0, 13.0)
+    }
+}
+
 /// Returns `(row_height, avatar_size, font_px)` for a sidebar room row.
 fn room_row_metrics(compact: bool) -> (f32, f32, f32) {
-    if compact {
-        (26.0, 18.0, 11.5)
+    room_row_metrics_for_mode(compact, theme::is_chatwork_web_ui_mode())
+}
+
+/// Sidebar TO mention pill style: iconic Chatwork Web teal (`tag_to_bg` / `tag_to_fg`) in
+/// Chatwork Web 100% UI mode, classic `mention_badge` for all other themes.
+fn sidebar_to_pill_style_for_palette(p: theme::ChatworkPalette, web_ui: bool) -> container::Style {
+    if web_ui {
+        container::Style {
+            background: Some(Background::Color(p.tag_to_bg)),
+            text_color: Some(p.tag_to_fg),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 10.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
     } else {
-        (30.0, 22.0, 12.5)
+        container::Style {
+            background: Some(Background::Color(p.badge_mention)),
+            text_color: Some(theme::contrast_text_for(p.badge_mention)),
+            border: Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 10.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
+fn sidebar_to_pill_style(theme_ref: &iced::Theme) -> container::Style {
+    if theme::is_chatwork_web_ui_mode() {
+        sidebar_to_pill_style_for_palette(theme::palette_from_theme(theme_ref), true)
+    } else {
+        theme::mention_badge(theme_ref)
+    }
+}
+
+/// Resolves the 3px left indicator stripe color for a sidebar room row.
+/// In Chatwork Web 100% UI mode, active rooms omit the separate 3px stripe because
+/// `theme::sidebar_room_button_styled` draws live Maruni's full 4-sided 1px `#2E508E`/`#78A7FF` border.
+fn room_left_indicator_color(
+    is_active: bool,
+    has_unmuted_mention: bool,
+    has_unmuted_unread: bool,
+    web_ui: bool,
+    p: theme::ChatworkPalette,
+) -> Option<Color> {
+    if is_active {
+        if web_ui {
+            None
+        } else {
+            Some(p.accent_primary)
+        }
+    } else if has_unmuted_mention {
+        if web_ui {
+            Some(p.tag_to_bg)
+        } else {
+            Some(p.danger)
+        }
+    } else if has_unmuted_unread {
+        if web_ui {
+            Some(p.badge_unread)
+        } else {
+            Some(p.accent_primary)
+        }
+    } else {
+        None
+    }
+}
+
+/// Resolves pin icon color in the sidebar (`#2A477F` Light / `#86A9BB` Dark in Chatwork Web 100% mode).
+fn sidebar_pin_icon_color(is_sticky: bool, web_ui: bool, p: theme::ChatworkPalette) -> Color {
+    if web_ui {
+        let base = if p.is_dark {
+            theme::hex(0x86A9BB)
+        } else {
+            theme::hex(0x2A477F)
+        };
+        if is_sticky {
+            base
+        } else {
+            Color { a: 0.65, ..base }
+        }
+    } else if is_sticky {
+        p.accent_primary
+    } else {
+        p.text_muted
+    }
+}
+
+/// Frameless, transparent button style for the sidebar room pin icon (zero box/fill/border in all states).
+fn frameless_pin_button_style(
+    pin_color: Color,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_theme_ref: &iced::Theme, _status: button::Status| button::Style {
+        background: None,
+        text_color: pin_color,
+        border: Border::default(),
+        shadow: Shadow::default(),
+        snap: true,
     }
 }
 
 /// Returns `(row_height, avatar_size, font_px)` for an "Other Users" sidebar contact row.
 fn other_user_row_metrics(compact: bool) -> (f32, f32, f32) {
     if compact {
-        (26.0, 18.0, 11.5)
+        (26.0, 18.0, 12.0)
     } else {
         (28.0, 20.0, 12.0)
     }
@@ -262,11 +378,15 @@ fn char_width_units(c: char, is_mono: bool) -> f32 {
     }
 }
 
-/// Truncate a single-line string to fit `available_px` at `font_px`, returning `(text, truncated)`.
-fn truncate_for_px(input: &str, available_px: f32, font_px: f32) -> (String, bool) {
+/// Truncate a single-line string to fit `available_px` at `font_px` for an explicit mono/proportional mode.
+fn truncate_for_px_with_mono(
+    input: &str,
+    available_px: f32,
+    font_px: f32,
+    is_mono: bool,
+) -> (String, bool) {
     let single_line = input.replace(['\r', '\n'], " ");
     let trimmed = single_line.trim();
-    let is_mono = theme::active_font_preset_id() != theme::FONT_PRESET_SYSTEM;
     let unit_px = (font_px * if is_mono { 0.61 } else { 0.56 }).max(5.0);
     let max_units = (available_px / unit_px).max(4.0);
 
@@ -288,6 +408,12 @@ fn truncate_for_px(input: &str, available_px: f32, font_px: f32) -> (String, boo
     }
     let cleaned = out.trim_end();
     (format!("{cleaned}…"), true)
+}
+
+/// Truncate a single-line string to fit `available_px` at `font_px`, returning `(text, truncated)`.
+fn truncate_for_px(input: &str, available_px: f32, font_px: f32) -> (String, bool) {
+    let is_mono = !theme::is_proportional_ui_font();
+    truncate_for_px_with_mono(input, available_px, font_px, is_mono)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -414,7 +540,7 @@ fn compute_tab_button_layout(
 ) -> TabButtonLayout {
     let tab_width_px = ((sidebar_width - 23.0) / 2.0).max(76.0);
     let label = tab_label(lang, tab);
-    let is_mono = theme::active_font_preset_id() != theme::FONT_PRESET_SYSTEM;
+    let is_mono = !theme::is_proportional_ui_font();
     let label_units: f32 = label.chars().map(|c| char_width_units(c, is_mono)).sum();
     let badge_px = if unread_count > 0 {
         let count_u32 = unread_count.min(u32::MAX as usize) as u32;
@@ -935,7 +1061,19 @@ fn collect_other_users<'a>(state: &'a NativeAppState, norm_query: &str) -> Vec<&
     out.into_iter().map(|(c, _)| c).collect()
 }
 
-/// Count matching search results in the opposite tab (including `Other Users` when checking `User` tab).
+/// Returns `true` when all whitespace-delimited search tokens appear in the accent-folded folder name.
+fn folder_name_matches_query(folder_name: &str, norm_query: &str) -> bool {
+    if norm_query.is_empty() {
+        return false;
+    }
+    let norm_name = normalize_search(folder_name);
+    norm_query
+        .split_whitespace()
+        .all(|tok| norm_name.contains(tok))
+}
+
+/// Count matching search results in the opposite tab (including `Other Users` when checking `User` tab
+/// and folder names when checking `Group` tab).
 fn count_other_tab_search_matches(
     state: &NativeAppState,
     unique_rooms: &[&RoomItem],
@@ -952,12 +1090,21 @@ fn count_other_tab_search_matches(
         .filter(|r| room_belongs_to_tab(r, other_tab))
         .filter(|r| room_matches_status_and_search(state, r, status_filter, norm_query, s))
         .count();
+    let folder_hits = if other_tab == SidebarTab::Group {
+        state
+            .categories
+            .iter()
+            .filter(|c| folder_name_matches_query(&c.name, norm_query))
+            .count()
+    } else {
+        0
+    };
     let contact_hits = if other_tab == SidebarTab::User {
         collect_other_users(state, norm_query).len()
     } else {
         0
     };
-    room_hits + contact_hits
+    room_hits + folder_hits + contact_hits
 }
 
 /// Renders one half of the 2-tab Group / User segmented switcher.
@@ -1070,15 +1217,26 @@ fn render_sidebar_tab_button<'a>(
                 },
                 border: Border {
                     color: if is_active {
-                        theme::hex_alpha(
-                            if pal.is_dark { 0x3B9AD9 } else { 0x006A9C },
-                            0.32,
-                        )
+                        if theme::is_chatwork_web_ui_mode() {
+                            Color {
+                                a: 0.35,
+                                ..pal.accent_primary
+                            }
+                        } else {
+                            theme::hex_alpha(
+                                if pal.is_dark { 0x3B9AD9 } else { 0x006A9C },
+                                0.32,
+                            )
+                        }
                     } else {
                         Color::TRANSPARENT
                     },
                     width: if is_active { 1.0 } else { 0.0 },
-                    radius: 5.0.into(),
+                    radius: if theme::is_chatwork_web_ui_mode() {
+                        4.0.into()
+                    } else {
+                        5.0.into()
+                    },
                 },
                 shadow: Shadow::default(),
                 snap: true,
@@ -1157,17 +1315,22 @@ fn render_folder_branch<'a>(
     s: &'static i18n::Strings,
 ) -> Vec<Element<'a, UiMessage>> {
     let p = theme::palette(state.is_dark());
+    let folder_self_matches = folder_name_matches_query(&node.name, norm_query);
+    let effective_child_query = if folder_self_matches { "" } else { norm_query };
     let (subtree_count, subtree_unread, subtree_mentions) = group_folder_subtree_stats(
         state,
         node,
         group_room_map,
         status_filter,
-        norm_query,
+        effective_child_query,
         s,
     );
 
-    // Hide empty branches when actively searching or status-filtering
-    if filter_active && subtree_count == 0 {
+    // Hide empty branches when actively searching or status-filtering (keep folders whose own name matches)
+    if filter_active
+        && subtree_count == 0
+        && !(folder_self_matches && status_filter == RoomFilter::All)
+    {
         return Vec::new();
     }
 
@@ -1229,7 +1392,7 @@ fn render_folder_branch<'a>(
                 )
                 .width(Length::Shrink)
                 .padding([1, 4])
-                .style(theme::mention_badge),
+                .style(sidebar_to_pill_style),
             );
         }
         if let Some(unread_text) = unread_pill_text {
@@ -1261,6 +1424,7 @@ fn render_folder_branch<'a>(
             container(
                 text(node.name.clone())
                     .size(11)
+                    .font(theme::active_ui_font())
                     .shaping(text::Shaping::Advanced),
             )
             .padding([4, 8])
@@ -1299,6 +1463,7 @@ fn render_folder_branch<'a>(
         container(
             text(folder_actions_tooltip(lang))
                 .size(11)
+                .font(theme::active_ui_font())
                 .shaping(text::Shaping::Advanced),
         )
         .padding([4, 8])
@@ -1331,7 +1496,8 @@ fn render_folder_branch<'a>(
                 row![
                     icons::icon(icon_handle, 12.0, icon_color),
                     text(label)
-                        .size(11.5)
+                        .size(12)
+                        .font(theme::active_ui_font())
                         .color(p.text_primary)
                         .wrapping(text::Wrapping::WordOrGlyph)
                         .shaping(text::Shaping::Advanced),
@@ -1406,7 +1572,7 @@ fn render_folder_branch<'a>(
                 depth + 1,
                 group_room_map,
                 status_filter,
-                norm_query,
+                effective_child_query,
                 filter_active,
                 compact,
                 lang,
@@ -1424,7 +1590,7 @@ fn render_folder_branch<'a>(
             node,
             group_room_map,
             status_filter,
-            norm_query,
+            effective_child_query,
             s,
         );
         for room in sorted_direct {
@@ -1440,6 +1606,7 @@ fn render_folder_branch<'a>(
                     container(
                         text(s.no_rooms_found)
                             .size(11)
+                            .font(theme::active_ui_font())
                             .color(p.text_muted)
                             .wrapping(text::Wrapping::None)
                             .shaping(text::Shaping::Advanced),
@@ -1484,7 +1651,7 @@ fn push_pinned_and_unread_sections<'a>(
         }
         list_col = list_col.push(render_section_header(
             icons::pin_filled(),
-            p.accent_primary,
+            sidebar_pin_icon_color(true, theme::is_chatwork_web_ui_mode(), p),
             pinned_section_label(lang),
             pinned_rooms.len(),
             None,
@@ -1517,7 +1684,7 @@ fn push_pinned_and_unread_sections<'a>(
                 )
                 .width(Length::Shrink)
                 .padding([1, 5])
-                .style(theme::mention_badge)
+                .style(sidebar_to_pill_style)
                 .into(),
             )
         } else {
@@ -1576,6 +1743,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
     let mut search_row = row![
         text_input(search_placeholder(lang), &state.sidebar_search)
             .on_input(UiMessage::SidebarSearchChanged)
+            .font(theme::active_ui_font())
             .padding([5, 9])
             .size(12)
             .width(Length::Fill)
@@ -1667,6 +1835,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
             button(
                 text(label)
                     .size(10.5)
+                    .font(theme::active_ui_font())
                     .color(if active {
                         p.text_on_accent
                     } else {
@@ -1681,10 +1850,14 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         );
     }
 
-    let top_controls = column![search_row, tab_bar, filter_pills.wrap().vertical_spacing(4)]
-        .spacing(6)
-        .padding(Padding::from([8, 8]))
-        .width(Length::Fill);
+    let top_controls = container(
+        column![search_row, tab_bar, filter_pills.wrap().vertical_spacing(4)]
+            .spacing(6)
+            .padding(Padding::from([8, 8]))
+            .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .style(theme::sidebar_header_bar);
 
     // 4. Filter matching rooms in the active tab
     let matched_rooms: Vec<&'a RoomItem> = tab_rooms
@@ -1747,6 +1920,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
                     container(
                         text(new_folder_tooltip(lang))
                             .size(11)
+                            .font(theme::active_ui_font())
                             .shaping(text::Shaping::Advanced),
                     )
                     .padding([4, 8])
@@ -1908,6 +2082,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
                         container(
                             text(other_users.len().to_string())
                                 .size(10)
+                                .font(theme::active_ui_font())
                                 .wrapping(text::Wrapping::None),
                         )
                         .padding([1, 6])
@@ -1940,6 +2115,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
                     icons::icon(icons::search(), 20.0, p.text_muted),
                     text(s.no_rooms_found)
                         .size(12)
+                        .font(theme::active_ui_font())
                         .color(p.text_muted)
                         .shaping(text::Shaping::Advanced),
                 ]
@@ -2002,10 +2178,17 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         .width(Length::Fill)
         .height(Length::Fill);
 
+    let web_ui = theme::is_chatwork_web_ui_mode();
+    let header_divider = rule::horizontal(1).style(if web_ui {
+        theme::hr_rule
+    } else {
+        theme::subtle_rule
+    });
+
     container(
         column![
             top_controls,
-            rule::horizontal(1).style(theme::subtle_rule),
+            header_divider,
             scroll_list,
         ]
         .width(Length::Fill)
@@ -2028,6 +2211,7 @@ fn render_room_row<'a>(
     s: &'static i18n::Strings,
 ) -> Element<'a, UiMessage> {
     let p = theme::palette(state.is_dark());
+    let web_ui = theme::is_chatwork_web_ui_mode();
     let is_active = state.active_room_id == Some(room.room_id);
     let has_unmuted_mention = !room.is_muted && room.mention_num > 0;
     let has_unmuted_unread = !room.is_muted && room.unread_num > 0;
@@ -2038,14 +2222,14 @@ fn render_room_row<'a>(
     let display_name = resolve_room_display_name(state, room, s);
     let avatar_url = resolve_room_avatar_url(state, room);
 
-    // Circular avatar (real cached image handle whenever loaded)
+    // Circular avatar (pre-masked smooth analytical AA circle from media_cache)
     let avatar: Element<'a, UiMessage> =
         if let Some(handle) = state.media_handle(avatar_url.as_ref()) {
         image(handle.clone())
             .width(Length::Fixed(avatar_size))
             .height(Length::Fixed(avatar_size))
             .content_fit(ContentFit::Cover)
-            .border_radius(avatar_size / 2.0)
+            .filter_method(image::FilterMethod::Linear)
             .into()
     } else if room.room_type == RoomType::My {
         container(icons::icon(
@@ -2132,9 +2316,14 @@ fn render_room_row<'a>(
         badges = badges.push(
             tooltip(
                 pill,
-                container(text(tip).size(11).shaping(text::Shaping::Advanced))
-                    .padding([4, 8])
-                    .style(theme::tooltip_box),
+                container(
+                    text(tip)
+                        .size(11)
+                        .font(theme::active_ui_font())
+                        .shaping(text::Shaping::Advanced),
+                )
+                .padding([4, 8])
+                .style(theme::tooltip_box),
                 tooltip::Position::Top,
             )
             .delay(Duration::from_millis(350)),
@@ -2175,9 +2364,14 @@ fn render_room_row<'a>(
         badges = badges.push(
             tooltip(
                 pill,
-                container(text(tip).size(11).shaping(text::Shaping::Advanced))
-                    .padding([4, 8])
-                    .style(theme::tooltip_box),
+                container(
+                    text(tip)
+                        .size(11)
+                        .font(theme::active_ui_font())
+                        .shaping(text::Shaping::Advanced),
+                )
+                .padding([4, 8])
+                .style(theme::tooltip_box),
                 tooltip::Position::Top,
             )
             .delay(Duration::from_millis(350)),
@@ -2193,7 +2387,7 @@ fn render_room_row<'a>(
             )
             .width(Length::Shrink)
             .padding([1, 5])
-            .style(theme::mention_badge),
+            .style(sidebar_to_pill_style),
         );
     }
     if let Some(unread_text) = badge_plan.unread_pill {
@@ -2233,7 +2427,13 @@ fn render_room_row<'a>(
             } else {
                 theme::active_ui_font()
             })
-            .color(if room.is_muted && !is_active {
+            .color(if is_active && web_ui {
+                if p.is_dark {
+                    theme::hex(0xFFFFFF)
+                } else {
+                    theme::hex(0x000000)
+                }
+            } else if room.is_muted && !is_active {
                 p.text_secondary
             } else {
                 p.text_primary
@@ -2245,24 +2445,31 @@ fn render_room_row<'a>(
     .clip(true);
 
     // Crisp 3px left accent indicator bar:
-    // active -> accent_primary | unmuted TO -> danger | unmuted unread -> accent_primary
-    let left_bar_color = if is_active {
-        Some(p.accent_primary)
-    } else if has_unmuted_mention {
-        Some(p.danger)
-    } else if has_unmuted_unread {
-        Some(p.accent_primary)
+    // Web UI mode: active omits the separate 3px bar (4-sided 1px #2E508E/#78A7FF border from theme),
+    // unmuted TO -> teal | unmuted unread -> mistgray
+    // Standard themes: active -> accent_primary | unmuted TO -> danger | unmuted unread -> accent_primary
+    let left_bar_color = room_left_indicator_color(
+        is_active,
+        has_unmuted_mention,
+        has_unmuted_unread,
+        web_ui,
+        p,
+    );
+    let indicator_h = if web_ui {
+        (row_height - 4.0).max(18.0)
+    } else if compact {
+        14.0
     } else {
-        None
+        18.0
     };
 
-    let active_bar = container(space().width(3).height(if compact { 14 } else { 18 })).style(
+    let active_bar = container(space().width(3).height(Length::Fixed(indicator_h))).style(
         move |_: &iced::Theme| container::Style {
             background: left_bar_color.map(Background::Color),
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: 2.0.into(),
+                radius: if web_ui { 1.5.into() } else { 2.0.into() },
             },
             snap: true,
             ..Default::default()
@@ -2302,9 +2509,14 @@ fn render_room_row<'a>(
         };
         tooltip(
             raw_btn,
-            container(text(tip_text).size(11).shaping(text::Shaping::Advanced))
-                .padding([4, 8])
-                .style(theme::tooltip_box),
+            container(
+                text(tip_text)
+                    .size(11)
+                    .font(theme::active_ui_font())
+                    .shaping(text::Shaping::Advanced),
+            )
+            .padding([4, 8])
+            .style(theme::tooltip_box),
             tooltip::Position::Right,
         )
         .delay(Duration::from_millis(450))
@@ -2313,13 +2525,13 @@ fn render_room_row<'a>(
         raw_btn.into()
     };
 
-    // Real clickable sibling Pin/Unpin button (outside `raw_btn` so clicks never trigger `SelectRoom`)
-    let (pin_icon, pin_color) = if room.sticky {
-        (icons::pin_filled(), p.accent_primary)
+    // Real clickable sibling Pin/Unpin icon (frameless: solid filled when pinned, hollow outline when unpinned)
+    let pin_icon = if room.sticky {
+        icons::pin_filled()
     } else {
-        (icons::pin(), p.text_muted)
+        icons::pin()
     };
-    let is_sticky = room.sticky;
+    let pin_color = sidebar_pin_icon_color(room.sticky, web_ui, p);
     let pin_btn = button(
         container(icons::icon(pin_icon, 11.5, pin_color))
             .width(Length::Fill)
@@ -2330,13 +2542,7 @@ fn render_room_row<'a>(
     .padding(0)
     .width(Length::Fixed(ROOM_PIN_BUTTON_WIDTH_PX))
     .height(Length::Fixed(ROOM_PIN_BUTTON_WIDTH_PX))
-    .style(move |theme_ref: &iced::Theme, status: button::Status| {
-        if is_sticky {
-            theme::toolbar_button(true)(theme_ref, status)
-        } else {
-            theme::ghost_button(theme_ref, status)
-        }
-    })
+    .style(frameless_pin_button_style(pin_color))
     .on_press(UiMessage::ToggleRoomPin(room.room_id));
 
     let pin_btn_el: Element<'a, UiMessage> = tooltip(
@@ -2344,6 +2550,7 @@ fn render_room_row<'a>(
         container(
             text(room_pin_tooltip(s, room.sticky))
                 .size(11)
+                .font(theme::active_ui_font())
                 .shaping(text::Shaping::Advanced),
         )
         .padding([4, 8])
@@ -2394,7 +2601,7 @@ fn render_other_user_row<'a>(
                 .width(Length::Fixed(avatar_size))
                 .height(Length::Fixed(avatar_size))
                 .content_fit(ContentFit::Cover)
-                .border_radius(avatar_size / 2.0)
+                .filter_method(image::FilterMethod::Linear)
                 .into()
         } else {
             container(
@@ -2466,6 +2673,7 @@ fn render_other_user_row<'a>(
             container(
                 text(tip_lines.join(" · "))
                     .size(11)
+                    .font(theme::active_ui_font())
                     .shaping(text::Shaping::Advanced),
             )
             .padding([4, 8])
@@ -3036,7 +3244,7 @@ mod tests {
         assert_ne!(s_vi.pin_room, s_vi.unpin_room);
 
         // Exactly reserves ROOM_PIN_BUTTON_WIDTH_PX (22px) relative to chrome budget
-        let (_, default_avatar, _) = room_row_metrics(false);
+        let (_, default_avatar, _) = room_row_metrics_for_mode(false, false);
         let avail = room_name_available_px(260.0, 0.0, default_avatar, 0.0);
         assert_eq!(avail, 260.0 - default_avatar - ROOM_PIN_BUTTON_WIDTH_PX - 44.0);
 
@@ -3044,6 +3252,26 @@ mod tests {
         let deep_narrow =
             room_name_available_px(185.0, 3.0 * TREE_INDENT_STEP_PX, default_avatar, 90.0);
         assert_eq!(deep_narrow, 40.0);
+
+        // Pin button style is completely frameless/transparent across all button states
+        for pin_color in [theme::LIGHT.accent_primary, theme::LIGHT.text_muted] {
+            let style_fn = frameless_pin_button_style(pin_color);
+            for status in [
+                button::Status::Active,
+                button::Status::Hovered,
+                button::Status::Pressed,
+                button::Status::Disabled,
+            ] {
+                let st = style_fn(&iced::Theme::Light, status);
+                assert!(st.background.is_none());
+                assert_eq!(st.text_color, pin_color);
+                assert_eq!(st.border.width, 0.0);
+                assert_eq!(st.border.color, Color::TRANSPARENT);
+                assert_eq!(st.shadow.color, Color::TRANSPARENT);
+                assert_eq!(st.shadow.blur_radius, 0.0);
+                assert!(st.snap);
+            }
+        }
     }
 
     #[test]
@@ -3200,7 +3428,7 @@ mod tests {
         assert!(folder_name_available_px(240.0, depth2_indent, heavy_folder_badge_px) >= 70.0);
         assert!(folder_name_available_px(260.0, depth2_indent, heavy_folder_badge_px) >= 90.0);
 
-        let (_, default_avatar, _) = room_row_metrics(false);
+        let (_, default_avatar, _) = room_row_metrics_for_mode(false, false);
         // Room row at depth = 2 and 240px with TO + 99+ + secondary MyTasks + scheduled:
         // notification pills stay intact while secondary badges yield so title budget never clips!
         let plan_240 = plan_room_row_badges(
@@ -3271,14 +3499,20 @@ mod tests {
         assert_eq!(folder_name_available_px(260.0, 0.0, 0.0), 184.0);
         assert_eq!(folder_name_available_px(260.0, TREE_INDENT_STEP_PX, 24.0), 146.0);
 
-        // Higher-density folder / room / other-user row heights & avatars (~30% more items visible)
+        // Higher-density folder / room / other-user row heights, avatars, and crisp integer font sizes
         assert_eq!(folder_row_height(false), 28.0);
         assert_eq!(folder_row_height(true), 26.0);
-        assert_eq!(room_row_metrics(false), (30.0, 22.0, 12.5));
-        assert_eq!(room_row_metrics(true), (26.0, 18.0, 11.5));
+        assert_eq!(room_row_metrics_for_mode(false, false), (30.0, 22.0, 13.0));
+        assert_eq!(room_row_metrics_for_mode(true, false), (26.0, 18.0, 12.0));
         assert_eq!(other_user_row_metrics(false), (28.0, 20.0, 12.0));
-        assert_eq!(other_user_row_metrics(true), (26.0, 18.0, 11.5));
+        assert_eq!(other_user_row_metrics(true), (26.0, 18.0, 12.0));
         assert_eq!(ROOM_PIN_BUTTON_WIDTH_PX, 22.0);
+
+        // Accent-insensitive folder name matching for sidebar search
+        assert!(folder_name_matches_query("Dự án Headless", &normalize_search("du an")));
+        assert!(folder_name_matches_query("Projects / AI", &normalize_search("proj ai")));
+        assert!(!folder_name_matches_query("Dự án", &normalize_search("marketing")));
+        assert!(!folder_name_matches_query("Dự án", ""));
     }
 
     #[test]
@@ -3305,5 +3539,78 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn web_ui_sidebar_metrics_stripes_to_pill_and_proportional_truncation() {
+        // Authentic Chatwork Web 100% sidebar row proportions vs standard themes
+        assert_eq!(room_row_metrics_for_mode(false, true), (34.0, 26.0, 13.0));
+        assert_eq!(room_row_metrics_for_mode(true, true), (28.0, 20.0, 12.0));
+        assert_eq!(room_row_metrics_for_mode(false, false), (30.0, 22.0, 13.0));
+        assert_eq!(room_row_metrics_for_mode(true, false), (26.0, 18.0, 12.0));
+
+        // Active room omits separate 3px stripe in Web UI mode (theme draws full 4-sided 1px #2E508E/#78A7FF border)
+        let (_, web_light) = theme::resolve_builtin_palette("chatwork-web-100").unwrap();
+        let (_, web_dark) = theme::resolve_builtin_palette("chatwork-web-dark-100").unwrap();
+        assert_eq!(
+            room_left_indicator_color(true, false, false, true, web_light),
+            None
+        );
+        assert_eq!(
+            room_left_indicator_color(true, false, false, true, web_dark),
+            None
+        );
+        assert_eq!(
+            room_left_indicator_color(false, true, true, true, web_light),
+            Some(web_light.tag_to_bg)
+        );
+        assert_eq!(
+            room_left_indicator_color(false, false, true, true, web_light),
+            Some(web_light.badge_unread)
+        );
+        // Pin icon tint uses authentic live Maruni #2A477F (Light) / #86A9BB (Dark) in Web UI mode
+        assert_eq!(
+            sidebar_pin_icon_color(true, true, web_light),
+            theme::hex(0x2A477F)
+        );
+        assert_eq!(
+            sidebar_pin_icon_color(true, true, web_dark),
+            theme::hex(0x86A9BB)
+        );
+        assert_eq!(
+            sidebar_pin_icon_color(true, false, theme::LIGHT),
+            theme::LIGHT.accent_primary
+        );
+        assert_eq!(
+            sidebar_pin_icon_color(false, false, theme::LIGHT),
+            theme::LIGHT.text_muted
+        );
+        // Non-web themes preserve existing indicator colors
+        assert_eq!(
+            room_left_indicator_color(true, false, false, false, theme::LIGHT),
+            Some(theme::LIGHT.accent_primary)
+        );
+        assert_eq!(
+            room_left_indicator_color(false, true, false, false, theme::LIGHT),
+            Some(theme::LIGHT.danger)
+        );
+
+        // Sidebar TO mention pill uses Chatwork Web iconic teal (`tag_to_bg` / `tag_to_fg`) in Web UI mode
+        let light_to = sidebar_to_pill_style_for_palette(web_light, true);
+        assert_eq!(light_to.background, Some(Background::Color(theme::hex(0x57CAB3))));
+        assert_eq!(light_to.text_color, Some(theme::hex(0x004235)));
+        let dark_to = sidebar_to_pill_style_for_palette(web_dark, true);
+        assert_eq!(dark_to.background, Some(Background::Color(theme::hex(0x007A61))));
+        assert_eq!(dark_to.text_color, Some(theme::hex(0xFFFFFF)));
+        let std_to = sidebar_to_pill_style_for_palette(theme::LIGHT, false);
+        assert_eq!(std_to.background, Some(Background::Color(theme::LIGHT.badge_mention)));
+
+        // Proportional sans-serif in Web UI mode avoids premature truncation on narrow Latin glyphs
+        let title = "iOS / Linux CI pipeline list";
+        let (_, mono_trunc) = truncate_for_px_with_mono(title, 175.0, 13.0, true);
+        let (sans_out, sans_trunc) = truncate_for_px_with_mono(title, 175.0, 13.0, false);
+        assert!(mono_trunc);
+        assert!(!sans_trunc);
+        assert_eq!(sans_out, title);
     }
 }

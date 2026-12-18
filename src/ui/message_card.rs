@@ -103,7 +103,8 @@ pub(crate) fn styled_tooltip<'a>(
 ) -> Element<'a, UiMessage> {
     let tip = container(
         text(label.into())
-            .size(11.5)
+            .size(12.0)
+            .font(theme::active_ui_font())
             .shaping(text::Shaping::Advanced),
     )
     .padding([4, 8])
@@ -126,19 +127,19 @@ pub(crate) fn render_avatar<'a>(
             .width(Length::Fixed(size))
             .height(Length::Fixed(size))
             .content_fit(ContentFit::Cover)
-            .border_radius(size / 2.0)
+            .filter_method(image::FilterMethod::Linear)
             .into();
     }
 
     let bg = theme::avatar_color(fallback_id);
     let letters = theme::initials(fallback_name);
-    let font_size = (size * 0.38).clamp(8.5, 16.0);
+    let font_size = (size * 0.38).round().clamp(9.0, 16.0);
 
     container(
         text(letters)
             .size(font_size)
             .font(theme::font_semibold())
-            .color(Color::WHITE)
+            .color(theme::contrast_text_for(bg))
             .shaping(text::Shaping::Advanced),
     )
     .width(Length::Fixed(size))
@@ -169,7 +170,7 @@ pub(crate) fn resolve_best_sender_name(
 }
 
 /// Zero-allocation mention check directly on pre-parsed `BbNode` AST (no regex parsing in `view()`).
-fn parsed_nodes_mention_user(nodes: &[BbNode], my_id: u64) -> bool {
+pub(crate) fn parsed_nodes_mention_user(nodes: &[BbNode], my_id: u64) -> bool {
     if my_id == 0 {
         return false;
     }
@@ -220,7 +221,7 @@ fn is_image_filename(filename: &str) -> bool {
         || lower.ends_with(".ico")
 }
 
-fn is_file_image(filename: &str, file_meta: Option<&FileItem>) -> bool {
+pub(crate) fn is_file_image(filename: &str, file_meta: Option<&FileItem>) -> bool {
     if is_image_filename(filename) {
         return true;
     }
@@ -330,9 +331,26 @@ pub fn view<'a>(
     // clears the top-right hover action bar without clipping or hover height jitter.
     const GROUPED_GUTTER_MIN_HEIGHT: f32 = 20.0;
     let avatar_col: Element<'a, UiMessage> = if !grouped {
-        render_avatar(state, avatar_url, msg.account_id, &sender_name, avatar_size)
+        let av = render_avatar(state, avatar_url, msg.account_id, &sender_name, avatar_size);
+        if msg.account_id > 0 {
+            button(av)
+                .padding(0)
+                .style(theme::ghost_button)
+                .on_press(UiMessage::OpenMemberActionModal {
+                    account_id: msg.account_id,
+                    room_id: Some(msg.room_id),
+                })
+                .into()
+        } else {
+            av
+        }
     } else if is_hovered && !time_hm.is_empty() {
-        container(text(time_hm.clone()).size(10.0).color(p.text_muted))
+        container(
+            text(time_hm.clone())
+                .size(10.0)
+                .font(theme::active_ui_font())
+                .color(p.text_muted),
+        )
             .width(Length::Fixed(avatar_size))
             .height(Length::Fixed(GROUPED_GUTTER_MIN_HEIGHT))
             .align_x(alignment::Horizontal::Right)
@@ -358,28 +376,58 @@ pub fn view<'a>(
     let show_hover_bar =
         !msg.is_deleted && !is_text_selecting && (is_hovered || is_reaction_picker_open);
 
-    // Header row: Bold Sender Name + (Edited) + Bookmark on LEFT; crisp HH:MM timestamp on RIGHT
-    // (hidden while the top-right floating hover action toolbar occupies that corner so they never clash!)
+    let web_ui = theme::is_chatwork_web_ui_mode();
+
+    // Header row: Bold Sender Name (+ Org Name in Web UI mode) + (Edited) + Bookmark on LEFT;
+    // crisp HH:MM timestamp on RIGHT (hidden while the top-right floating hover bar occupies that corner!)
     if !grouped {
-        let mut meta_row = row![
-            text(sender_name.clone())
-                .size(13.0)
-                .font(theme::font_semibold())
-                .color(if is_me {
-                    p.accent_primary
-                } else {
-                    p.text_primary
+        let sender_color = sender_display_name_color(&p, is_me, web_ui);
+        let sender_name_text = text(sender_name.clone())
+            .size(13.0)
+            .font(if web_ui {
+                theme::font_bold()
+            } else {
+                theme::font_semibold()
+            })
+            .color(sender_color)
+            .shaping(text::Shaping::Advanced);
+        let sender_name_el: Element<'a, UiMessage> = if msg.account_id > 0 {
+            button(sender_name_text)
+                .padding([1, 4])
+                .style(theme::ghost_button)
+                .on_press(UiMessage::OpenMemberActionModal {
+                    account_id: msg.account_id,
+                    room_id: Some(msg.room_id),
                 })
-                .shaping(text::Shaping::Advanced),
-        ]
-        .spacing(6.0)
-        .align_y(alignment::Vertical::Center)
-        .width(Length::Fill);
+                .into()
+        } else {
+            sender_name_text.into()
+        };
+
+        let mut meta_row = row![sender_name_el]
+            .spacing(6.0)
+            .align_y(alignment::Vertical::Center)
+            .width(Length::Fill);
+
+        if web_ui && msg.account_id > 0 {
+            let sender_org = resolve_account_info(state, msg.account_id, msg.room_id)
+                .organization_name;
+            if !sender_org.trim().is_empty() {
+                meta_row = meta_row.push(
+                    text(sender_org)
+                        .size(11.0)
+                        .font(theme::active_ui_font())
+                        .color(sender_color)
+                        .shaping(text::Shaping::Advanced),
+                );
+            }
+        }
 
         if msg.is_edited {
             meta_row = meta_row.push(
                 text(format!("({})", s.edited_label))
                     .size(11.0)
+                    .font(theme::active_ui_font())
                     .color(p.text_muted)
                     .shaping(text::Shaping::Advanced),
             );
@@ -400,7 +448,12 @@ pub fn view<'a>(
         meta_row = meta_row.push(space::horizontal());
 
         if !show_hover_bar && !time_hm.is_empty() {
-            meta_row = meta_row.push(text(time_hm).size(11.5).color(p.text_secondary));
+            meta_row = meta_row.push(
+                text(time_hm)
+                    .size(12.0)
+                    .font(theme::active_ui_font())
+                    .color(p.text_secondary),
+            );
         }
 
         content_col = content_col.push(meta_row);
@@ -412,6 +465,7 @@ pub fn view<'a>(
         content_col = content_col.push(
             text(s.deleted_message)
                 .size(13.0)
+                .font(theme::active_ui_font())
                 .color(p.text_muted)
                 .shaping(text::Shaping::Advanced),
         );
@@ -512,7 +566,7 @@ pub fn view<'a>(
 
     // Extended Reaction Picker Popover (when toggled open for this message)
     if is_reaction_picker_open && !msg.is_deleted {
-        content_col = content_col.push(render_extended_reaction_picker(&p, lang, msg));
+        content_col = content_col.push(render_extended_reaction_picker(state, &p, lang, msg));
     }
 
     let row_body = row![avatar_col, content_col]
@@ -532,42 +586,47 @@ pub fn view<'a>(
         })
         .style(theme::message_row(is_mention, is_highlighted, is_hovered));
 
-    // Iconic Chatwork Web 3px left accent stripe for mentions / jump highlights
+    // Mention / jump highlight accent stripe:
+    // - Chatwork Web 100% (Maruni) mode: 4px teal stripe on the RIGHT edge (1:1 www.chatwork.com)
+    // - All other themes: 3px left accent stripe
     let row_with_accent: Element<'a, UiMessage> = if is_mention || is_highlighted {
-        let accent_color = if is_highlighted {
-            p.warning
-        } else if p.is_dark {
-            Color::from_rgb8(0x3F, 0xB9, 0x50)
-        } else {
-            Color::from_rgb8(0x2E, 0x9A, 0x4E)
-        };
-        let left_bar = container(space().width(Length::Fixed(3.0)).height(Length::Fill))
-            .width(Length::Fixed(3.0))
+        let accent_color = message_left_stripe_color(&p, is_highlighted, web_ui);
+        let stripe_width = if web_ui { 4.0 } else { 3.0 };
+        let stripe = container(space().width(Length::Fixed(stripe_width)).height(Length::Fill))
+            .width(Length::Fixed(stripe_width))
             .height(Length::Fill)
             .style(move |_theme: &Theme| container::Style {
                 background: Some(Background::Color(accent_color)),
                 ..container::Style::default()
             });
-        stack![styled_row, left_bar].into()
+        let positioned_stripe: Element<'a, UiMessage> = if web_ui {
+            container(stripe)
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .align_x(alignment::Horizontal::Right)
+                .into()
+        } else {
+            stripe.into()
+        };
+        stack![styled_row, positioned_stripe].into()
     } else {
         styled_row.into()
     };
 
-    // Crisp subtle 1px Chatwork Web bottom hairline (`#E6E9EE` Light / `#252B33` Dark)
-    let sep_color = if p.is_dark {
-        Color::from_rgb8(0x25, 0x2B, 0x33)
+    // Seamless timeline canvas in Chatwork Web 100% mode (no visible bottom hairline; hover card border separates);
+    // crisp 1px bottom hairline on all other themes.
+    let base_row = if let Some(sep_color) = message_row_hairline_color(&p, web_ui) {
+        let bottom_sep = container(space().height(Length::Fixed(1.0)))
+            .width(Length::Fill)
+            .height(Length::Fixed(1.0))
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(Background::Color(sep_color)),
+                ..container::Style::default()
+            });
+        column![row_with_accent, bottom_sep].width(Length::Fill)
     } else {
-        Color::from_rgb8(0xE6, 0xE9, 0xEE)
+        column![row_with_accent].width(Length::Fill)
     };
-    let bottom_sep = container(space().height(Length::Fixed(1.0)))
-        .width(Length::Fill)
-        .height(Length::Fixed(1.0))
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(Background::Color(sep_color)),
-            ..container::Style::default()
-        });
-
-    let base_row = column![row_with_accent, bottom_sep].width(Length::Fill);
 
     // Only mount the top-right floating hover action toolbar for the SINGLE active hovered /
     // picker-open row (eliminates ~2,650 hidden buttons/icons/tooltips per frame across timeline!).
@@ -579,6 +638,7 @@ pub fn view<'a>(
     // rows never clobber the newly entered row's hover state.
     let inner: Element<'a, UiMessage> = if show_hover_bar {
         let floating_bar = render_hover_action_toolbar(
+            state,
             &p,
             lang,
             msg,
@@ -613,7 +673,7 @@ pub fn view<'a>(
 }
 
 /// Zero-regex plain-text flattener directly over pre-parsed `BbNode` AST (used for drag-select).
-fn flatten_parsed_nodes_plain(
+pub(crate) fn flatten_parsed_nodes_plain(
     state: &NativeAppState,
     nodes: &[BbNode],
     room_id: u64,
@@ -759,7 +819,7 @@ fn handle_readonly_select_key_binding(
 
 /// In-place read-only drag-select panel: Floating Selection Toolbar (`Copy`, `Dịch`,
 /// `Dịch tại chỗ`, `Chọn tất cả`, `×`) directly above the read-only `text_editor`.
-fn render_text_select_panel<'a>(
+pub(crate) fn render_text_select_panel<'a>(
     state: &'a NativeAppState,
     p: &ChatworkPalette,
     lang: Language,
@@ -801,7 +861,8 @@ fn render_text_select_panel<'a>(
             Language::En => "Drag to select text to Copy or Translate",
         };
         text(hint)
-            .size(11.5)
+            .size(12.0)
+            .font(theme::active_ui_font())
             .color(p.text_secondary)
             .shaping(text::Shaping::Advanced)
             .into()
@@ -822,7 +883,7 @@ fn render_text_select_panel<'a>(
         row![
             icons::icon(icons::copy(), 12.0, copy_icon_color),
             text(copy_label)
-                .size(11.5)
+                .size(12.0)
                 .font(theme::font_semibold())
                 .color(copy_icon_color)
                 .shaping(text::Shaping::Advanced),
@@ -842,7 +903,7 @@ fn render_text_select_panel<'a>(
         row![
             icons::icon(icons::translate(), 12.0, copy_icon_color),
             text(translate_label)
-                .size(11.5)
+                .size(12.0)
                 .font(theme::font_semibold())
                 .color(copy_icon_color)
                 .shaping(text::Shaping::Advanced),
@@ -872,6 +933,7 @@ fn render_text_select_panel<'a>(
     let select_all_btn = button(
         text(select_all_label)
             .size(11.0)
+            .font(theme::active_ui_font())
             .color(p.text_secondary)
             .shaping(text::Shaping::Advanced),
     )
@@ -879,7 +941,7 @@ fn render_text_select_panel<'a>(
     .style(theme::ghost_button)
     .on_press(UiMessage::MessageTextSelectAll);
 
-    let close_btn = button(icons::icon(icons::close(), 12.5, p.text_secondary))
+    let close_btn = button(icons::icon(icons::close(), 13.0, p.text_secondary))
         .padding([4, 6])
         .style(theme::ghost_button)
         .on_press(UiMessage::ClearMessageTextSelect);
@@ -905,7 +967,8 @@ fn render_text_select_panel<'a>(
     let editor = text_editor(&state.text_select_content)
         .id(state.text_select_editor_id.clone())
         .on_action(UiMessage::MessageTextSelectAction)
-        .size(13.5)
+        .font(theme::active_ui_font())
+        .size(14.0)
         .padding([6, 8])
         .height(Length::Shrink)
         .wrapping(text::Wrapping::WordOrGlyph)
@@ -929,21 +992,26 @@ fn render_text_select_panel<'a>(
 }
 
 /// Centered system notice pill for pure `[dtext:...]` Chatwork events.
-fn render_centered_system_notice<'a>(
+pub(crate) fn render_centered_system_notice<'a>(
     state: &'a NativeAppState,
     p: &ChatworkPalette,
     lang: Language,
     msg: &'a ChatMessage,
     nodes: &[BbNode],
 ) -> Element<'a, UiMessage> {
-    let body = render_bbcode_block_list(state, p, lang, nodes, msg.room_id, 11.5, false);
+    let body = render_bbcode_block_list(state, p, lang, nodes, msg.room_id, 12.0, false);
     let time_hm = format_timestamp_hm(msg.send_time);
 
     let mut inner = row![body]
         .spacing(6.0)
         .align_y(alignment::Vertical::Center);
     if !time_hm.is_empty() {
-        inner = inner.push(text(time_hm).size(10.5).color(p.text_muted));
+        inner = inner.push(
+            text(time_hm)
+                .size(10.5)
+                .font(theme::active_ui_font())
+                .color(p.text_muted),
+        );
     }
 
     let pill = container(inner)
@@ -962,13 +1030,206 @@ fn render_centered_system_notice<'a>(
 
 /// Build the Web Chatwork floating hover action toolbar (Quick Reactions, Reply, Quote,
 /// Create Task, Edit, Copy Link, Bookmark, Translate, AI Reply, Delete).
+/// Additional 23 live Chatwork Web reaction keys beyond `ALL_REACTIONS` (26 + 23 = all 49 official keys).
+const EXTENDED_REACTIONS_EXTRA: &[(&str, &str, &str)] = &[
+    ("sad", "😞", "Sad"),
+    ("lucky", "🍀", "Lucky"),
+    ("wink", "😉", "Wink"),
+    ("mumu", "😐", "Mumu"),
+    ("kiss", "😘", "Kiss"),
+    ("tongueout", "😛", "Tongue Out"),
+    ("wonder", "🧐", "Wonder"),
+    ("snooze", "😴", "Snooze"),
+    ("grin", "😁", "Grin"),
+    ("talk", "💬", "Talk"),
+    ("yawn", "🥱", "Yawn"),
+    ("puke", "🤢", "Puke"),
+    ("ikemen", "😎", "Ikemen"),
+    ("otaku", "🤓", "Otaku"),
+    ("ninmari", "😏", "Ninmari"),
+    ("shake", "🙅", "Shake"),
+    ("wrySmile", "😬", "Wry Smile"),
+    ("whew", "😮‍💨", "Whew"),
+    ("komanechi", "🙌", "Komanechi"),
+    ("anger", "💢", "Anger"),
+    ("devil", "👿", "Devil"),
+    ("flower", "🌸", "Flower"),
+    ("eat", "🍽️", "Eat"),
+];
+
+/// Full 49-item official Chatwork Web reaction catalog for the extended picker.
+fn extended_picker_reactions() -> impl Iterator<Item = &'static (&'static str, &'static str, &'static str)> {
+    ALL_REACTIONS.iter().chain(EXTENDED_REACTIONS_EXTRA.iter())
+}
+
+/// Render an official Chatwork animated reaction GIF (falling back smoothly to Unicode emoji until loaded).
+pub(crate) fn render_animated_reaction_icon<'a>(
+    state: &'a NativeAppState,
+    reaction_key: &str,
+    fallback_emoji: &str,
+    size_px: f32,
+) -> Element<'a, UiMessage> {
+    if let Some(handle) = state.animated_icon_frame_for_reaction(reaction_key) {
+        return image(handle)
+            .width(Length::Fixed(size_px))
+            .height(Length::Fixed(size_px))
+            .content_fit(ContentFit::Contain)
+            .filter_method(image::FilterMethod::Linear)
+            .into();
+    }
+    text(fallback_emoji.to_string())
+        .size((size_px * 0.78).round())
+        .shaping(text::Shaping::Advanced)
+        .into()
+}
+
+/// Render an official Chatwork animated BBCode emoticon GIF (falling back smoothly to Unicode emoji until loaded).
+pub(crate) fn render_animated_emoticon_icon<'a>(
+    state: &'a NativeAppState,
+    code: &str,
+    fallback_emoji: &str,
+    size_px: f32,
+) -> Element<'a, UiMessage> {
+    if let Some(handle) = state.animated_icon_frame_for_code(code) {
+        return image(handle)
+            .width(Length::Fixed(size_px))
+            .height(Length::Fixed(size_px))
+            .content_fit(ContentFit::Contain)
+            .filter_method(image::FilterMethod::Linear)
+            .into();
+    }
+    text(fallback_emoji.to_string())
+        .size((size_px * 0.78).round())
+        .shaping(text::Shaping::Advanced)
+        .into()
+}
+
+/// Sender display name color (Maruni steel blue-gray in Web UI mode; accent/primary otherwise).
+fn sender_display_name_color(p: &ChatworkPalette, is_me: bool, web_ui: bool) -> Color {
+    if web_ui {
+        if p.is_dark {
+            theme::hex(0x86A9BB)
+        } else {
+            theme::hex(0x436475)
+        }
+    } else if is_me {
+        p.accent_primary
+    } else {
+        p.text_primary
+    }
+}
+
+/// 3px left accent stripe color for mentioned / jump-highlighted message rows.
+fn message_left_stripe_color(p: &ChatworkPalette, is_highlighted: bool, web_ui: bool) -> Color {
+    if is_highlighted {
+        p.warning
+    } else if web_ui {
+        if p.is_dark {
+            theme::hex(0x00856A)
+        } else {
+            theme::hex(0x57CAB3)
+        }
+    } else if p.is_dark {
+        Color::from_rgb8(0x3F, 0xB9, 0x50)
+    } else {
+        Color::from_rgb8(0x2E, 0x9A, 0x4E)
+    }
+}
+
+/// 1px bottom hairline color between message rows (`None` in Web UI mode for seamless canvas).
+fn message_row_hairline_color(p: &ChatworkPalette, web_ui: bool) -> Option<Color> {
+    if web_ui {
+        None
+    } else {
+        Some(p.border_subtle)
+    }
+}
+
+/// Hover toolbar action icon color (authentic Maruni `#2A477F`/`#86A9BB` in Web UI mode).
+fn hover_toolbar_icon_color(p: &ChatworkPalette, web_ui: bool) -> Color {
+    if web_ui {
+        if p.is_dark {
+            theme::hex(0x86A9BB)
+        } else {
+            theme::hex(0x2A477F)
+        }
+    } else {
+        p.text_secondary
+    }
+}
+
+/// Authentic Chatwork Web Maruni reaction pill style (`4px` radius, `#F8FAFC` + `#8BA0B9` inactive,
+/// `#DCE8F7` + `#2E5190` active in Light; matched dark Maruni tones in Dark).
+pub(crate) fn web_ui_reaction_pill_button(
+    reacted: bool,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme: &Theme, status: button::Status| {
+        let p = theme::palette_from_theme(theme);
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let (bg, border_color, fg) = if p.is_dark {
+            if reacted {
+                (
+                    if hovered {
+                        theme::hex(0x264772)
+                    } else {
+                        theme::hex(0x1E3A5F)
+                    },
+                    theme::hex(0x609CE6),
+                    theme::hex(0x8CC2FF),
+                )
+            } else {
+                (
+                    if hovered {
+                        theme::hex(0x203650)
+                    } else {
+                        theme::hex(0x182D46)
+                    },
+                    theme::hex(0x5A7A99),
+                    theme::hex(0xE6EEF6),
+                )
+            }
+        } else if reacted {
+            (
+                if hovered {
+                    theme::hex(0xCFE0F5)
+                } else {
+                    theme::hex(0xDCE8F7)
+                },
+                theme::hex(0x2E5190),
+                theme::hex(0x1A50B7),
+            )
+        } else {
+            (
+                if hovered {
+                    theme::hex(0xEBEFF4)
+                } else {
+                    theme::hex(0xF8FAFC)
+                },
+                theme::hex(0x8BA0B9),
+                theme::hex(0x172B4D),
+            )
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: fg,
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            shadow: iced::Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
 /// Official quick reactions displayed inline on the message hover action toolbar.
-fn hover_quick_reactions() -> &'static [(&'static str, &'static str, &'static str)] {
+pub(crate) fn hover_quick_reactions() -> &'static [(&'static str, &'static str, &'static str)] {
     QUICK_REACTIONS
 }
 
 /// Whether the reaction pills bar should be mounted below a message.
-fn should_show_reaction_bar(msg: &ChatMessage) -> bool {
+pub(crate) fn should_show_reaction_bar(msg: &ChatMessage) -> bool {
     !msg.is_deleted && !msg.reactions.is_empty()
 }
 
@@ -984,7 +1245,9 @@ fn message_row_vertical_layout(grouped: bool, compact: bool) -> (f32, f32, f32) 
 }
 
 /// Floating hover action toolbar rendered at top-right of the active message row.
+#[allow(clippy::too_many_arguments)]
 fn render_hover_action_toolbar<'a>(
+    state: &'a NativeAppState,
     p: &ChatworkPalette,
     lang: Language,
     msg: &'a ChatMessage,
@@ -994,22 +1257,20 @@ fn render_hover_action_toolbar<'a>(
     ai_enabled: bool,
 ) -> Element<'a, UiMessage> {
     let s = strings(lang);
+    let web_ui = theme::is_chatwork_web_ui_mode();
+    let icon_tint = hover_toolbar_icon_color(p, web_ui);
     let mut bar = row![].spacing(1.5).align_y(alignment::Vertical::Center);
 
-    // All 6 official Chatwork Web quick reaction buttons + "+" button for full picker
+    // All 6 official Chatwork Web quick reaction buttons (18px animated GIF + Unicode fallback)
     for &(key, emoji, label) in hover_quick_reactions() {
-        let btn = button(
-            text(emoji)
-                .size(12.5)
-                .shaping(text::Shaping::Advanced),
-        )
-        .padding([2, 3])
-        .style(theme::hover_action_button)
-        .on_press(UiMessage::ToggleReaction {
-            room_id: msg.room_id,
-            message_id: msg.message_id.clone(),
-            reaction_type: key.to_string(),
-        });
+        let btn = button(render_animated_reaction_icon(state, key, emoji, 18.0))
+            .padding([2, 3])
+            .style(theme::hover_action_button)
+            .on_press(UiMessage::ToggleReaction {
+                room_id: msg.room_id,
+                message_id: msg.message_id.clone(),
+                reaction_type: key.to_string(),
+            });
         bar = bar.push(styled_tooltip(btn, label, tooltip::Position::Top));
     }
 
@@ -1020,7 +1281,7 @@ fn render_hover_action_toolbar<'a>(
         if reaction_picker_open {
             p.accent_primary
         } else {
-            p.text_secondary
+            icon_tint
         },
     ))
     .padding([2, 4])
@@ -1044,7 +1305,7 @@ fn render_hover_action_toolbar<'a>(
     );
 
     // Reply
-    let reply_btn = button(icons::icon(icons::reply(), 14.0, p.text_secondary))
+    let reply_btn = button(icons::icon(icons::reply(), 14.0, icon_tint))
         .padding([2, 4])
         .style(theme::hover_action_button)
         .on_press(UiMessage::ReplyToMessage {
@@ -1056,7 +1317,7 @@ fn render_hover_action_toolbar<'a>(
     bar = bar.push(styled_tooltip(reply_btn, s.reply, tooltip::Position::Top));
 
     // Quote
-    let quote_btn = button(icons::icon(icons::quote(), 14.0, p.text_secondary))
+    let quote_btn = button(icons::icon(icons::quote(), 14.0, icon_tint))
         .padding([2, 4])
         .style(theme::hover_action_button)
         .on_press(UiMessage::QuoteMessage {
@@ -1068,7 +1329,7 @@ fn render_hover_action_toolbar<'a>(
     bar = bar.push(styled_tooltip(quote_btn, s.quote, tooltip::Position::Top));
 
     // Create Task
-    let task_btn = button(icons::icon(icons::tasks(), 14.0, p.text_secondary))
+    let task_btn = button(icons::icon(icons::tasks(), 14.0, icon_tint))
         .padding([2, 4])
         .style(theme::hover_action_button)
         .on_press(UiMessage::CreateTaskFromMessage {
@@ -1084,7 +1345,7 @@ fn render_hover_action_toolbar<'a>(
 
     // Edit (own messages only)
     if is_me {
-        let edit_btn = button(icons::icon(icons::edit(), 14.0, p.text_secondary))
+        let edit_btn = button(icons::icon(icons::edit(), 14.0, icon_tint))
             .padding([2, 4])
             .style(theme::hover_action_button)
             .on_press(UiMessage::StartEditMessage {
@@ -1096,7 +1357,7 @@ fn render_hover_action_toolbar<'a>(
     }
 
     // Copy Link
-    let link_btn = button(icons::icon(icons::link(), 14.0, p.text_secondary))
+    let link_btn = button(icons::icon(icons::link(), 14.0, icon_tint))
         .padding([2, 4])
         .style(theme::hover_action_button)
         .on_press(UiMessage::CopyMessageLink {
@@ -1116,7 +1377,7 @@ fn render_hover_action_toolbar<'a>(
         Language::En => "Select text (or double-click)",
     };
     let select_plain = to_plain_text(&msg.body);
-    let select_btn = button(icons::icon(icons::copy(), 14.0, p.text_secondary))
+    let select_btn = button(icons::icon(icons::copy(), 14.0, icon_tint))
         .padding([2, 4])
         .style(theme::hover_action_button)
         .on_press(UiMessage::StartMessageTextSelect {
@@ -1138,7 +1399,7 @@ fn render_hover_action_toolbar<'a>(
     let bm_icon = if msg.is_bookmarked {
         icons::icon(icons::bookmark_filled(), 14.0, p.warning)
     } else {
-        icons::icon(icons::bookmark(), 14.0, p.text_secondary)
+        icons::icon(icons::bookmark(), 14.0, icon_tint)
     };
     let bm_btn = button(bm_icon)
         .padding([2, 4])
@@ -1159,7 +1420,7 @@ fn render_hover_action_toolbar<'a>(
 
     // Translate (inline Vietnamese translation)
     let plain_for_translate = to_plain_text(&msg.body);
-    let trans_btn = button(icons::icon(icons::translate(), 14.0, p.text_secondary))
+    let trans_btn = button(icons::icon(icons::translate(), 14.0, icon_tint))
         .padding([2, 4])
         .style(theme::hover_action_button)
         .on_press(UiMessage::TranslateMessageInline {
@@ -1215,7 +1476,7 @@ fn render_hover_action_toolbar<'a>(
 }
 
 /// Reaction pills bar rendered below a message bubble.
-fn render_reaction_bar<'a>(
+pub(crate) fn render_reaction_bar<'a>(
     state: &'a NativeAppState,
     p: &ChatworkPalette,
     msg: &'a ChatMessage,
@@ -1229,14 +1490,22 @@ fn render_reaction_bar<'a>(
 
     // Small "+" add-reaction button at end of bar
     let is_open = state.reaction_picker_message_id.as_deref() == Some(msg.message_id.as_str());
-    let add_btn = button(icons::icon(icons::plus(), 12.0, p.text_secondary))
+    let web_ui = theme::is_chatwork_web_ui_mode();
+    let add_icon_tint = hover_toolbar_icon_color(p, web_ui);
+    let add_btn_base = button(icons::icon(icons::plus(), 12.0, add_icon_tint))
         .padding([3, 6])
-        .style(theme::reaction_pill_button(false))
         .on_press(UiMessage::ToggleReactionPicker(if is_open {
             None
         } else {
             Some(msg.message_id.clone())
         }));
+    let add_btn = if web_ui {
+        add_btn_base
+            .height(Length::Fixed(24.0))
+            .style(web_ui_reaction_pill_button(false))
+    } else {
+        add_btn_base.style(theme::reaction_pill_button(false))
+    };
     pills.push(add_btn.into());
 
     row(pills)
@@ -1265,8 +1534,7 @@ fn reaction_pill_tooltip_text(state: &NativeAppState, r: &ReactionItem) -> Strin
         return tip;
     }
 
-    ALL_REACTIONS
-        .iter()
+    extended_picker_reactions()
         .find(|&&(k, _, _)| k.eq_ignore_ascii_case(&r.reaction_type))
         .map(|&(_, _, label)| label.to_string())
         .unwrap_or_else(|| r.reaction_type.clone())
@@ -1278,28 +1546,36 @@ fn render_reaction_pill<'a>(
     r: &'a ReactionItem,
 ) -> Element<'a, UiMessage> {
     let emoji = if r.emoji.trim().is_empty() {
-        reaction_emoji(&r.reaction_type).to_string()
+        reaction_emoji(&r.reaction_type)
     } else {
-        r.emoji.clone()
+        r.emoji.as_str()
     };
 
-    let pill = button(
+    let web_ui = theme::is_chatwork_web_ui_mode();
+    let icon_size = if web_ui { 16.0 } else { 18.0 };
+    let pill_base = button(
         row![
-            text(emoji).size(13.0).shaping(text::Shaping::Advanced),
+            render_animated_reaction_icon(state, &r.reaction_type, emoji, icon_size),
             text(r.count.to_string())
-                .size(11.5)
+                .size(12.0)
                 .font(theme::font_semibold()),
         ]
         .spacing(4.0)
         .align_y(alignment::Vertical::Center),
     )
-    .padding([2, 8])
-    .style(theme::reaction_pill_button(r.reacted_by_me))
+    .padding(if web_ui { [2, 7] } else { [2, 8] })
     .on_press(UiMessage::ToggleReaction {
         room_id: msg.room_id,
         message_id: msg.message_id.clone(),
         reaction_type: r.reaction_type.clone(),
     });
+    let pill = if web_ui {
+        pill_base
+            .height(Length::Fixed(24.0))
+            .style(web_ui_reaction_pill_button(r.reacted_by_me))
+    } else {
+        pill_base.style(theme::reaction_pill_button(r.reacted_by_me))
+    };
 
     // Always wrap in `styled_tooltip` unconditionally so Iced's widget tree tag never
     // switches between bare `Button` and `Tooltip(Button)` mid-click when `is_hovered` flips.
@@ -1307,28 +1583,24 @@ fn render_reaction_pill<'a>(
     styled_tooltip(pill, tip, tooltip::Position::Top)
 }
 
-/// Extended reaction picker popover shown when the user clicks `+` on a message.
-fn render_extended_reaction_picker<'a>(
+/// Extended reaction picker popover shown when the user clicks `+` on a message (all 49 live reactions).
+pub(crate) fn render_extended_reaction_picker<'a>(
+    state: &'a NativeAppState,
     p: &ChatworkPalette,
     lang: Language,
     msg: &'a ChatMessage,
 ) -> Element<'a, UiMessage> {
     let s = strings(lang);
-    let items: Vec<Element<'a, UiMessage>> = ALL_REACTIONS
-        .iter()
+    let items: Vec<Element<'a, UiMessage>> = extended_picker_reactions()
         .map(|&(key, emoji, label)| {
-            let btn = button(
-                text(emoji)
-                    .size(16.0)
-                    .shaping(text::Shaping::Advanced),
-            )
-            .padding([4, 6])
-            .style(theme::hover_action_button)
-            .on_press(UiMessage::ToggleReaction {
-                room_id: msg.room_id,
-                message_id: msg.message_id.clone(),
-                reaction_type: key.to_string(),
-            });
+            let btn = button(render_animated_reaction_icon(state, key, emoji, 20.0))
+                .padding([4, 5])
+                .style(theme::hover_action_button)
+                .on_press(UiMessage::ToggleReaction {
+                    room_id: msg.room_id,
+                    message_id: msg.message_id.clone(),
+                    reaction_type: key.to_string(),
+                });
             styled_tooltip(btn, label, tooltip::Position::Top)
         })
         .collect();
@@ -1340,7 +1612,7 @@ fn render_extended_reaction_picker<'a>(
 
     let header = row![
         text(s.react)
-            .size(11.5)
+            .size(12.0)
             .font(theme::font_semibold())
             .color(p.text_secondary)
             .shaping(text::Shaping::Advanced),
@@ -1360,14 +1632,14 @@ fn render_extended_reaction_picker<'a>(
         .width(Length::Fill);
 
     container(content)
-        .max_width(340.0)
+        .max_width(360.0)
         .padding([6, 8])
         .style(theme::popover_card)
         .into()
 }
 
 /// Inline THK Vietnamese Translation card below a message (with Copy, Quote & Retry).
-fn render_inline_translation_card<'a>(
+pub(crate) fn render_inline_translation_card<'a>(
     p: &ChatworkPalette,
     lang: Language,
     msg: &'a ChatMessage,
@@ -1414,6 +1686,7 @@ fn render_inline_translation_card<'a>(
         header = header.push(
             text(s.translate_loading)
                 .size(11.0)
+                .font(theme::active_ui_font())
                 .color(p.text_secondary)
                 .shaping(text::Shaping::Advanced),
         );
@@ -1423,6 +1696,7 @@ fn render_inline_translation_card<'a>(
                 icons::icon(icons::refresh(), 11.0, p.danger),
                 text(s.translate_retry)
                     .size(10.5)
+                    .font(theme::active_ui_font())
                     .color(p.danger)
                     .shaping(text::Shaping::Advanced),
             ]
@@ -1442,6 +1716,7 @@ fn render_inline_translation_card<'a>(
                 icons::icon(icons::copy(), 11.0, p.text_secondary),
                 text(s.translate_copy)
                     .size(10.5)
+                    .font(theme::active_ui_font())
                     .color(p.text_secondary)
                     .shaping(text::Shaping::Advanced),
             ]
@@ -1457,6 +1732,7 @@ fn render_inline_translation_card<'a>(
                 icons::icon(icons::quote(), 11.0, p.text_secondary),
                 text(s.quote)
                     .size(10.5)
+                    .font(theme::active_ui_font())
                     .color(p.text_secondary)
                     .shaping(text::Shaping::Advanced),
             ]
@@ -1486,6 +1762,7 @@ fn render_inline_translation_card<'a>(
         body_col = body_col.push(
             text(err.clone())
                 .size(12.0)
+                .font(theme::active_ui_font())
                 .color(p.danger)
                 .wrapping(text::Wrapping::WordOrGlyph)
                 .shaping(text::Shaping::Advanced),
@@ -1494,6 +1771,7 @@ fn render_inline_translation_card<'a>(
             body_col = body_col.push(
                 text(format!("• {}: {}", detail.provider, detail.message))
                     .size(11.0)
+                    .font(theme::active_ui_font())
                     .color(p.text_secondary)
                     .wrapping(text::Wrapping::WordOrGlyph)
                     .shaping(text::Shaping::Advanced),
@@ -1503,6 +1781,7 @@ fn render_inline_translation_card<'a>(
         body_col = body_col.push(
             text(tr.translated_text.clone())
                 .size(13.0)
+                .font(theme::active_ui_font())
                 .line_height(1.45)
                 .color(p.text_primary)
                 .wrapping(text::Wrapping::WordOrGlyph)
@@ -1575,7 +1854,7 @@ pub fn render_bbcode_nodes<'a>(
 ) -> Element<'a, UiMessage> {
     let p = theme::palette(state.is_dark());
     let lang = resolved_lang(state);
-    render_bbcode_block_list(state, &p, lang, nodes, room_id, 13.5, false)
+    render_bbcode_block_list(state, &p, lang, nodes, room_id, 14.0, false)
 }
 
 fn is_block_node(node: &BbNode) -> bool {
@@ -1890,9 +2169,9 @@ fn render_block_node<'a>(
                 meta_items.push(
                     container(
                         row![
-                            icons::icon(icons::check(), 11.5, p.tag_to_fg),
+                            icons::icon(icons::check(), 12.0, p.tag_to_fg),
                             text(s.task_done)
-                                .size(10.5)
+                                .size(11.0)
                                 .font(theme::font_bold())
                                 .color(p.tag_to_fg)
                                 .shaping(text::Shaping::Advanced),
@@ -1916,7 +2195,7 @@ fn render_block_node<'a>(
                     row![
                         icons::icon(icons::tasks(), 14.0, accent_color),
                         text(task_label)
-                            .size(11.5)
+                            .size(12.0)
                             .font(theme::font_semibold())
                             .color(accent_color)
                             .shaping(text::Shaping::Advanced),
@@ -1930,16 +2209,24 @@ fn render_block_node<'a>(
             for &aid in assignee_ids.iter().filter(|&&id| id > 0) {
                 let info = resolve_account_info(state, aid, room_id);
                 let av = render_avatar(state, &info.avatar_url, aid, &info.name, 18.0);
-                let chip = row![
-                    av,
-                    text(info.name.clone())
-                        .size(12.0)
-                        .font(theme::font_semibold())
-                        .color(p.text_primary)
-                        .shaping(text::Shaping::Advanced),
-                ]
-                .spacing(5.0)
-                .align_y(alignment::Vertical::Center);
+                let chip = button(
+                    row![
+                        av,
+                        text(info.name.clone())
+                            .size(12.0)
+                            .font(theme::font_semibold())
+                            .color(p.text_primary)
+                            .shaping(text::Shaping::Advanced),
+                    ]
+                    .spacing(5.0)
+                    .align_y(alignment::Vertical::Center),
+                )
+                .padding([1, 3])
+                .style(theme::ghost_button)
+                .on_press(UiMessage::OpenMemberActionModal {
+                    account_id: aid,
+                    room_id: Some(room_id),
+                });
 
                 let tip = format_rich_user_tooltip(&info);
                 if tip.is_empty() {
@@ -2040,7 +2327,7 @@ fn render_block_node<'a>(
         BbNode::Code { content } => {
             let code_text = text(content.clone())
                 .font(theme::font_mono())
-                .size(12.5)
+                .size(13.0)
                 .line_height(1.45)
                 .color(p.text_primary)
                 .wrapping(text::Wrapping::WordOrGlyph)
@@ -2081,13 +2368,22 @@ fn render_block_node<'a>(
             timestamp,
             body,
         } => {
-            let mut quote_col = column![].spacing(5.0).width(Length::Fill);
+            let web_ui = theme::is_chatwork_web_ui_mode();
+            let web_steel = if p.is_dark {
+                theme::hex(0x86A9BB)
+            } else {
+                theme::hex(0x436475)
+            };
+            let quote_meta_tint = if web_ui { web_steel } else { p.quote_border };
+            let quote_author_tint = if web_ui { web_steel } else { p.text_secondary };
+
+            let mut quote_col = column![].spacing(4.0).width(Length::Fill);
 
             if author_id.is_some() || timestamp.is_some() {
                 let mut meta = row![
                     text("❝")
                         .size(14.0)
-                        .color(p.quote_border)
+                        .color(quote_meta_tint)
                         .shaping(text::Shaping::Advanced),
                 ]
                 .spacing(6.0)
@@ -2096,21 +2392,40 @@ fn render_block_node<'a>(
                 if let Some(aid) = *author_id {
                     let name = state.resolve_account_name(aid);
                     let av_url = state.resolve_account_avatar_url(aid);
-                    meta = meta
-                        .push(render_avatar(state, &av_url, aid, &name, 18.0))
-                        .push(
-                            text(name)
-                                .size(11.5)
-                                .font(theme::font_semibold())
-                                .color(p.text_secondary)
-                                .shaping(text::Shaping::Advanced),
-                        );
+                    let author_row = row![
+                        render_avatar(state, &av_url, aid, &name, 18.0),
+                        text(name)
+                            .size(12.0)
+                            .font(theme::font_semibold())
+                            .color(quote_author_tint)
+                            .shaping(text::Shaping::Advanced),
+                    ]
+                    .spacing(5.0)
+                    .align_y(alignment::Vertical::Center);
+                    let author_el: Element<'a, UiMessage> = if aid > 0 {
+                        button(author_row)
+                            .padding([1, 4])
+                            .style(theme::ghost_button)
+                            .on_press(UiMessage::OpenMemberActionModal {
+                                account_id: aid,
+                                room_id: Some(room_id),
+                            })
+                            .into()
+                    } else {
+                        author_row.into()
+                    };
+                    meta = meta.push(author_el);
                 }
 
                 if let Some(ts) = *timestamp {
                     let formatted = format_timestamp_full(ts);
                     if !formatted.is_empty() {
-                        meta = meta.push(text(formatted).size(11.0).color(p.text_muted));
+                        meta = meta.push(
+                            text(formatted)
+                                .size(11.0)
+                                .font(theme::active_ui_font())
+                                .color(p.text_muted),
+                        );
                     }
                 }
 
@@ -2120,22 +2435,59 @@ fn render_block_node<'a>(
             let body_view = render_bbcode_block_list(state, p, lang, body, room_id, 13.0, false);
             quote_col = quote_col.push(body_view);
 
-            let base_quote = container(quote_col)
-                .width(Length::Fill)
-                .padding(Padding {
-                    top: 7.0,
-                    right: 10.0,
-                    bottom: 7.0,
-                    left: 12.0,
-                })
-                .style(theme::quote_block);
+            if web_ui {
+                // Authentic flat Chatwork Web `[qt]` layout: 2px `#436475`/`#86A9BB` left stripe, no heavy box card
+                let base_quote = container(quote_col)
+                    .width(Length::Fill)
+                    .padding(Padding {
+                        top: 3.0,
+                        right: 8.0,
+                        bottom: 3.0,
+                        left: 11.0,
+                    })
+                    .style(|theme: &Theme| {
+                        let pal = theme::palette_from_theme(theme);
+                        container::Style {
+                            background: Some(Background::Color(Color::TRANSPARENT)),
+                            text_color: Some(pal.text_primary),
+                            border: Border::default(),
+                            shadow: iced::Shadow::default(),
+                            snap: true,
+                        }
+                    });
 
-            let left_bar = container(space().width(Length::Fixed(3.0)).height(Length::Fill))
-                .width(Length::Fixed(3.0))
-                .height(Length::Fill)
-                .style(theme::quote_accent_bar);
+                let left_bar = container(space().width(Length::Fixed(2.0)).height(Length::Fill))
+                    .width(Length::Fixed(2.0))
+                    .height(Length::Fill)
+                    .style(move |_theme: &Theme| container::Style {
+                        background: Some(Background::Color(web_steel)),
+                        border: Border {
+                            color: Color::TRANSPARENT,
+                            width: 0.0,
+                            radius: 1.0.into(),
+                        },
+                        ..container::Style::default()
+                    });
 
-            stack![base_quote, left_bar].into()
+                stack![base_quote, left_bar].into()
+            } else {
+                let base_quote = container(quote_col)
+                    .width(Length::Fill)
+                    .padding(Padding {
+                        top: 7.0,
+                        right: 10.0,
+                        bottom: 7.0,
+                        left: 12.0,
+                    })
+                    .style(theme::quote_block);
+
+                let left_bar = container(space().width(Length::Fixed(3.0)).height(Length::Fill))
+                    .width(Length::Fixed(3.0))
+                    .height(Length::Fill)
+                    .style(theme::quote_accent_bar);
+
+                stack![base_quote, left_bar].into()
+            }
         }
 
         BbNode::Hr => container(rule::horizontal(1).style(theme::hr_rule))
@@ -2292,7 +2644,8 @@ fn render_rich_user_tooltip<'a>(
         row![
             render_avatar(state, &info.avatar_url, account_id, &info.name, 22.0),
             text(tip_text)
-                .size(11.5)
+                .size(12.0)
+                .font(theme::active_ui_font())
                 .shaping(text::Shaping::Advanced),
         ]
         .spacing(7.0)
@@ -2346,7 +2699,11 @@ fn next_text_starts_with_name(next_node: Option<&BbNode>, resolved_name: &str) -
 fn is_inline_widget_node(node: &BbNode) -> bool {
     matches!(
         node,
-        BbNode::To { .. } | BbNode::Reply { .. } | BbNode::Picon { .. } | BbNode::Pname { .. }
+        BbNode::To { .. }
+            | BbNode::Reply { .. }
+            | BbNode::Picon { .. }
+            | BbNode::Pname { .. }
+            | BbNode::Emoticon { .. }
     )
 }
 
@@ -2544,11 +2901,24 @@ fn render_inline_line_with_widgets<'a>(
                     );
                 }
 
+                let chip_el: Element<'a, UiMessage> = if *account_id > 0 {
+                    button(chip)
+                        .padding([1, 3])
+                        .style(theme::ghost_button)
+                        .on_press(UiMessage::OpenMemberActionModal {
+                            account_id: *account_id,
+                            room_id: Some(room_id),
+                        })
+                        .into()
+                } else {
+                    chip.into()
+                };
+
                 let tip = format_rich_user_tooltip(&info);
                 if tip.is_empty() {
-                    items.push(chip.into());
+                    items.push(chip_el);
                 } else {
-                    items.push(styled_tooltip(chip, tip, tooltip::Position::Top));
+                    items.push(styled_tooltip(chip_el, tip, tooltip::Position::Top));
                 }
             }
 
@@ -2563,24 +2933,109 @@ fn render_inline_line_with_widgets<'a>(
                     *account_id,
                     &info.name,
                 );
+                let web_ui = theme::is_chatwork_web_ui_mode();
 
-                let re_badge = container(
-                    text("↩ RE")
-                        .size((text_size - 3.0).max(10.0))
-                        .font(theme::font_bold())
-                        .color(p.tag_reply_fg)
-                        .shaping(text::Shaping::Advanced),
-                )
-                .padding([1, 5])
-                .style(theme::reply_pill);
+                let re_btn = if web_ui {
+                    // Iconic 2-part Chatwork Web split Reply pill: `[↩ RE | Replied to]`
+                    let left_bg = if p.is_dark {
+                        theme::hex(0x007A61)
+                    } else {
+                        theme::hex(0x57CAB3)
+                    };
+                    let left_fg = if p.is_dark {
+                        Color::WHITE
+                    } else {
+                        theme::hex(0x004235)
+                    };
+                    let right_bg = if p.is_dark {
+                        theme::hex(0x182D46)
+                    } else {
+                        theme::hex(0xF8FAFC)
+                    };
+                    let right_fg = if p.is_dark {
+                        theme::hex(0xDCE0E5)
+                    } else {
+                        theme::hex(0x242424)
+                    };
+                    let frame_border = if p.is_dark {
+                        theme::hex(0x36506E)
+                    } else {
+                        theme::hex(0x899FB8)
+                    };
+                    let left_half = container(
+                        text("↩ RE")
+                            .size(10.0)
+                            .font(theme::font_bold())
+                            .color(left_fg)
+                            .shaping(text::Shaping::Advanced),
+                    )
+                    .padding([1, 5])
+                    .style(move |_theme: &Theme| container::Style {
+                        background: Some(Background::Color(left_bg)),
+                        ..container::Style::default()
+                    });
+                    let right_half = container(
+                        text("Replied to")
+                            .size(10.0)
+                            .font(theme::active_ui_font())
+                            .color(right_fg)
+                            .shaping(text::Shaping::Advanced),
+                    )
+                    .padding([1, 6])
+                    .style(move |_theme: &Theme| container::Style {
+                        background: Some(Background::Color(right_bg)),
+                        ..container::Style::default()
+                    });
+                    let split_pill = container(
+                        row![left_half, right_half]
+                            .spacing(0.0)
+                            .align_y(alignment::Vertical::Center),
+                    )
+                    .style(move |_theme: &Theme| container::Style {
+                        background: Some(Background::Color(right_bg)),
+                        border: Border {
+                            color: frame_border,
+                            width: 1.0,
+                            radius: 2.0.into(),
+                        },
+                        shadow: iced::Shadow::default(),
+                        snap: true,
+                        ..container::Style::default()
+                    });
+                    button(split_pill)
+                        .padding(0)
+                        .style(theme::ghost_button)
+                        .on_press(UiMessage::JumpToMessage {
+                            room_id: *target_room_id,
+                            message_id: message_id.clone(),
+                        })
+                } else {
+                    let re_badge = container(
+                        text("↩ RE")
+                            .size((text_size - 3.0).max(10.0))
+                            .font(theme::font_bold())
+                            .color(p.tag_reply_fg)
+                            .shaping(text::Shaping::Advanced),
+                    )
+                    .padding([1, 5])
+                    .style(theme::reply_pill);
+
+                    button(re_badge)
+                        .padding([1, 3])
+                        .style(theme::ghost_button)
+                        .on_press(UiMessage::JumpToMessage {
+                            room_id: *target_room_id,
+                            message_id: message_id.clone(),
+                        })
+                };
 
                 let av = render_avatar(state, &info.avatar_url, *account_id, &info.name, 18.0);
-                let mut chip = row![re_badge, av]
+                let mut author_row = row![av]
                     .spacing(4.0)
                     .align_y(alignment::Vertical::Center);
 
                 if show_name {
-                    chip = chip.push(
+                    author_row = author_row.push(
                         text(info.name.clone())
                             .size(text_size)
                             .font(theme::font_semibold())
@@ -2589,20 +3044,32 @@ fn render_inline_line_with_widgets<'a>(
                     );
                 }
 
-                let re_btn = button(chip)
-                    .padding([1, 3])
-                    .style(theme::ghost_button)
-                    .on_press(UiMessage::JumpToMessage {
-                        room_id: *target_room_id,
-                        message_id: message_id.clone(),
-                    });
+                let author_el: Element<'a, UiMessage> = if *account_id > 0 {
+                    button(author_row)
+                        .padding([1, 3])
+                        .style(theme::ghost_button)
+                        .on_press(UiMessage::OpenMemberActionModal {
+                            account_id: *account_id,
+                            room_id: Some(room_id),
+                        })
+                        .into()
+                } else {
+                    author_row.into()
+                };
 
                 let tip = format_rich_user_tooltip(&info);
-                if tip.is_empty() {
-                    items.push(re_btn.into());
+                let author_with_tip = if tip.is_empty() {
+                    author_el
                 } else {
-                    items.push(styled_tooltip(re_btn, tip, tooltip::Position::Top));
-                }
+                    styled_tooltip(author_el, tip, tooltip::Position::Top)
+                };
+
+                items.push(
+                    row![re_btn, author_with_tip]
+                        .spacing(3.0)
+                        .align_y(alignment::Vertical::Center)
+                        .into(),
+                );
             }
 
             BbNode::Picon {
@@ -2611,7 +3078,7 @@ fn render_inline_line_with_widgets<'a>(
             } => {
                 let info = resolve_account_info(state, *account_id, room_id);
                 let av = render_avatar(state, &info.avatar_url, *account_id, &info.name, 18.0);
-                let picon_el: Element<'a, UiMessage> = if *with_name {
+                let picon_inner: Element<'a, UiMessage> = if *with_name {
                     row![
                         av,
                         text(info.name.clone())
@@ -2626,19 +3093,53 @@ fn render_inline_line_with_widgets<'a>(
                 } else {
                     av
                 };
+                let picon_el: Element<'a, UiMessage> = if *account_id > 0 {
+                    button(picon_inner)
+                        .padding([1, 3])
+                        .style(theme::ghost_button)
+                        .on_press(UiMessage::OpenMemberActionModal {
+                            account_id: *account_id,
+                            room_id: Some(room_id),
+                        })
+                        .into()
+                } else {
+                    picon_inner
+                };
 
                 items.push(render_rich_user_tooltip(state, picon_el, *account_id, &info));
             }
 
             BbNode::Pname { account_id } => {
                 let info = resolve_account_info(state, *account_id, room_id);
-                let name_el = text(info.name.clone())
+                let name_text = text(info.name.clone())
                     .size(text_size)
                     .font(theme::font_semibold())
                     .color(p.text_primary)
                     .shaping(text::Shaping::Advanced);
+                let name_el: Element<'a, UiMessage> = if *account_id > 0 {
+                    button(name_text)
+                        .padding([1, 3])
+                        .style(theme::ghost_button)
+                        .on_press(UiMessage::OpenMemberActionModal {
+                            account_id: *account_id,
+                            room_id: Some(room_id),
+                        })
+                        .into()
+                } else {
+                    name_text.into()
+                };
 
                 items.push(render_rich_user_tooltip(state, name_el, *account_id, &info));
+            }
+
+            BbNode::Emoticon { code, emoji, label } => {
+                let icon_el = render_animated_emoticon_icon(state, code, emoji, 20.0);
+                let tip = if label.trim().is_empty() {
+                    code.clone()
+                } else {
+                    format!("{label} ({code})")
+                };
+                items.push(styled_tooltip(icon_el, tip, tooltip::Position::Top));
             }
 
             _ => {}
@@ -2665,10 +3166,15 @@ fn make_rich_text_widget<'a>(
     text_size: f32,
     is_title: bool,
 ) -> Element<'a, UiMessage> {
-    let mut widget = rich_text(spans)
+    rich_text(spans)
         .size(text_size)
         .line_height(1.48)
         .color(p.text_primary)
+        .font(if is_title {
+            theme::font_semibold()
+        } else {
+            theme::active_ui_font()
+        })
         .wrapping(text::Wrapping::WordOrGlyph)
         .on_link_click(|link| match link {
             BbLink::Url(url) => UiMessage::OpenExternalUrl(url),
@@ -2679,13 +3185,8 @@ fn make_rich_text_widget<'a>(
                 room_id,
                 message_id,
             },
-        });
-
-    if is_title {
-        widget = widget.font(theme::font_semibold());
-    }
-
-    widget.into()
+        })
+        .into()
 }
 
 fn build_rich_spans<'a>(
@@ -2698,6 +3199,7 @@ fn build_rich_spans<'a>(
     is_title: bool,
 ) -> Vec<text::Span<'a, BbLink, Font>> {
     let s = strings(lang);
+    let ui_font = theme::active_ui_font();
     let mut spans: Vec<text::Span<'a, BbLink, Font>> = Vec::with_capacity(nodes.len() * 2);
 
     for (idx, node) in nodes.iter().enumerate() {
@@ -2706,10 +3208,13 @@ fn build_rich_spans<'a>(
                 if t.is_empty() {
                     continue;
                 }
-                let mut sp = span(t.clone()).color(p.text_primary);
-                if is_title {
-                    sp = sp.font(theme::font_semibold());
-                }
+                let sp = span(t.clone())
+                    .color(p.text_primary)
+                    .font(if is_title {
+                        theme::font_semibold()
+                    } else {
+                        ui_font
+                    });
                 spans.push(sp);
             }
             BbNode::LineBreak => {
@@ -2718,6 +3223,7 @@ fn build_rich_spans<'a>(
             BbNode::Link { url } => {
                 spans.push(
                     span(url.clone())
+                        .font(ui_font)
                         .color(p.accent_primary)
                         .link(BbLink::Url(url.clone())),
                 );
@@ -2808,10 +3314,14 @@ fn build_rich_spans<'a>(
             }
             BbNode::SystemText { key } => {
                 let localized = lookup_dtext(key, lang.code());
-                spans.push(span(localized).color(p.text_secondary));
+                spans.push(span(localized).font(ui_font).color(p.text_secondary));
             }
             BbNode::Deleted => {
-                spans.push(span(s.deleted_message.to_string()).color(p.text_muted));
+                spans.push(
+                    span(s.deleted_message.to_string())
+                        .font(ui_font)
+                        .color(p.text_muted),
+                );
             }
             _ => {}
         }
@@ -2848,7 +3358,7 @@ fn fit_media_preview_dimensions(
 /// full-size preview), a clean loading shimmer placeholder while fetching, plus integrated
 /// filename/size/Preview/Save As footer.
 #[allow(clippy::too_many_arguments)]
-fn render_media_card<'a>(
+pub(crate) fn render_media_card<'a>(
     state: &'a NativeAppState,
     p: &ChatworkPalette,
     lang: Language,
@@ -2884,6 +3394,7 @@ fn render_media_card<'a>(
                     .width(Length::Fixed(target_w))
                     .height(Length::Fixed(target_h))
                     .content_fit(ContentFit::Contain)
+                    .filter_method(image::FilterMethod::Linear)
                     .border_radius(6.0)
                     .into()
             }
@@ -2891,6 +3402,7 @@ fn render_media_card<'a>(
                 image(handle.clone())
                     .width(Length::Fill)
                     .content_fit(ContentFit::Contain)
+                    .filter_method(image::FilterMethod::Linear)
                     .border_radius(6.0),
             )
             .max_width(max_w)
@@ -2921,7 +3433,8 @@ fn render_media_card<'a>(
             column![
                 icons::icon(icons::image_file(), 24.0, p.text_muted),
                 text(loading_label)
-                    .size(11.5)
+                    .size(12.0)
+                    .font(theme::active_ui_font())
                     .color(p.text_secondary)
                     .shaping(text::Shaping::Advanced),
             ]
@@ -2958,6 +3471,7 @@ fn render_media_card<'a>(
                         .shaping(text::Shaping::Advanced),
                     text(open_hint)
                         .size(11.0)
+                        .font(theme::active_ui_font())
                         .color(p.accent_primary)
                         .shaping(text::Shaping::Advanced),
                 ]
@@ -3024,6 +3538,7 @@ fn render_media_card<'a>(
             name_btn,
             text(meta_str)
                 .size(10.5)
+                .font(theme::active_ui_font())
                 .color(p.text_secondary)
                 .shaping(text::Shaping::Advanced),
         ]
@@ -3048,7 +3563,7 @@ fn render_media_card<'a>(
 }
 
 /// Render a non-image `[download:id]filename[/download]` or file attachment card.
-fn render_attachment_card<'a>(
+pub(crate) fn render_attachment_card<'a>(
     state: &'a NativeAppState,
     p: &ChatworkPalette,
     room_id: u64,
@@ -3072,6 +3587,7 @@ fn render_attachment_card<'a>(
             .width(Length::Fixed(38.0))
             .height(Length::Fixed(38.0))
             .content_fit(ContentFit::Cover)
+            .filter_method(image::FilterMethod::Linear)
             .border_radius(4.0)
             .into()
     } else {
@@ -3109,7 +3625,7 @@ fn render_attachment_card<'a>(
 
     let name_btn = button(
         text(display_name.clone())
-            .size(12.5)
+            .size(13.0)
             .font(theme::font_semibold())
             .wrapping(text::Wrapping::WordOrGlyph)
             .shaping(text::Shaping::Advanced),
@@ -3122,6 +3638,7 @@ fn render_attachment_card<'a>(
         name_btn,
         text(meta_str)
             .size(11.0)
+            .font(theme::active_ui_font())
             .color(p.text_secondary)
             .shaping(text::Shaping::Advanced),
     ]
@@ -3154,7 +3671,7 @@ fn render_attachment_card<'a>(
 }
 
 /// Recursively collect `[code]` blocks (used when full-page translation hides original prose).
-fn collect_code_nodes(nodes: &[BbNode]) -> Vec<BbNode> {
+pub(crate) fn collect_code_nodes(nodes: &[BbNode]) -> Vec<BbNode> {
     let mut out = Vec::new();
     for node in nodes {
         match node {
@@ -3175,7 +3692,7 @@ fn collect_code_nodes(nodes: &[BbNode]) -> Vec<BbNode> {
 }
 
 /// Recursively collect file IDs already rendered via `[download:id]` or `[preview id=...]`.
-fn collect_download_file_ids(nodes: &[BbNode]) -> HashSet<u64> {
+pub(crate) fn collect_download_file_ids(nodes: &[BbNode]) -> HashSet<u64> {
     let mut ids = HashSet::new();
     for node in nodes {
         match node {
@@ -3474,9 +3991,26 @@ mod tests {
         let (c_top, c_bot, c_bar_top) = message_row_vertical_layout(true, true);
         let compact_grouped_min_h = c_top + 20.0 + c_bot + 1.0;
         assert_eq!(c_bar_top, 1.0);
-        assert!(compact_grouped_min_h >= c_bar_top + 25.0);
+        assert!(compact_grouped_min_h >= c_bar_top + 26.0);
 
-        // 4. Reaction pill tooltip text stays populated whether account_ids are present or empty
+        // 4. Extended picker exposes all 49 official live Chatwork reactions with valid CDN GIFs
+        let all_49: Vec<&str> = extended_picker_reactions().map(|&(k, _, _)| k).collect();
+        assert_eq!(all_49.len(), 49);
+        for key in &all_49 {
+            assert!(
+                crate::domain::bbcode::emoticon_asset_filename_for_reaction(key).is_some(),
+                "expected animated GIF asset mapping for reaction key {key}"
+            );
+        }
+
+        // 5. Inline emoticons route through the inline widget pipeline for animated GIF playback
+        assert!(is_inline_widget_node(&BbNode::Emoticon {
+            code: ":)".to_string(),
+            emoji: "😊",
+            label: "Smile",
+        }));
+
+        // 6. Reaction pill tooltip text stays populated whether account_ids are present or empty
         let mut state = NativeAppState::new(crate::config::AppConfig::default());
         state.contacts.push(crate::ui::state::ContactItem {
             account_id: 101,
@@ -3494,5 +4028,51 @@ mod tests {
             ..sample_reaction
         };
         assert_eq!(reaction_pill_tooltip_text(&state, &empty_ids_reaction), "Roger");
+        let extra_reaction = ReactionItem {
+            reaction_type: "wrySmile".to_string(),
+            emoji: "😬".to_string(),
+            count: 1,
+            reacted_by_me: false,
+            account_ids: Vec::new(),
+        };
+        assert_eq!(reaction_pill_tooltip_text(&state, &extra_reaction), "Wry Smile");
+
+        // 7. Chatwork Web 100% (Maruni) row colors use authentic teal stripe, hairline, and steel sender name
+        let light_p = theme::palette(false);
+        let dark_p = theme::palette(true);
+        assert_eq!(
+            sender_display_name_color(&light_p, false, true),
+            theme::hex(0x436475)
+        );
+        assert_eq!(
+            sender_display_name_color(&dark_p, true, true),
+            theme::hex(0x86A9BB)
+        );
+        assert_eq!(
+            message_left_stripe_color(&light_p, false, true),
+            theme::hex(0x57CAB3)
+        );
+        assert_eq!(
+            message_left_stripe_color(&dark_p, false, true),
+            theme::hex(0x00856A)
+        );
+        assert_eq!(message_row_hairline_color(&light_p, true), None);
+        assert_eq!(message_row_hairline_color(&dark_p, true), None);
+        assert_eq!(
+            message_row_hairline_color(&light_p, false),
+            Some(light_p.border_subtle)
+        );
+        assert_eq!(
+            hover_toolbar_icon_color(&light_p, true),
+            theme::hex(0x2A477F)
+        );
+        assert_eq!(
+            hover_toolbar_icon_color(&dark_p, true),
+            theme::hex(0x86A9BB)
+        );
+        assert_eq!(
+            hover_toolbar_icon_color(&light_p, false),
+            light_p.text_secondary
+        );
     }
 }

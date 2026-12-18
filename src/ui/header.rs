@@ -2,13 +2,15 @@
 //! with Inspiring Quotes on the left, ergonomic dead-center Search (`Ctrl+Shift+K` / `⌘⇧K`),
 //! right-aligned Chatwork action bar + Shortcuts Guide button, and floating Account Profile dropdown.
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    button, column, container, image, mouse_area, opaque, row, rule, space, text, tooltip,
+    button, column, container, image, mouse_area, opaque, row, rule, space, svg, text, text_input,
+    tooltip,
 };
-use iced::{Alignment, ContentFit, Element, Length, Padding};
+use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Shadow};
 
 use crate::app::{APP_NAME, APP_VERSION};
 use crate::domain::i18n::{self, Language, LanguageSetting};
@@ -303,10 +305,92 @@ fn char_width_units(c: char, is_mono: bool) -> f32 {
     }
 }
 
-fn truncate_for_px(input: &str, available_px: f32, font_px: f32) -> String {
+/// Authentic Chatwork Web red 4-petal emblem (`#F03748`) shown in the top-left
+/// of the 48px Maruni navy Global Header when Chatwork Web 100% UI mode is active.
+static CHATWORK_WEB_BRAND_MARK: LazyLock<svg::Handle> = LazyLock::new(|| {
+    svg::Handle::from_memory(
+        concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">"##,
+            r##"<path d="M6.9 2.9a4 4 0 1 0 0 8h4v-4a4 4 0 0 0-4-4Z" fill="#F03748"/>"##,
+            r##"<path d="M17.1 2.9a4 4 0 0 0-4 4v4h4a4 4 0 1 0 0-8Z" fill="#F03748"/>"##,
+            r##"<path d="M17.1 21.1a4 4 0 1 0 0-8h-4v4a4 4 0 0 0 4 4Z" fill="#F03748"/>"##,
+            r##"<path d="M6.9 21.1a4 4 0 0 0 4-4v-4h-4a4 4 0 1 0 0 8Z" fill="#F03748"/>"##,
+            r#"</svg>"#,
+        )
+        .as_bytes(),
+    )
+});
+
+fn chatwork_web_brand_mark() -> svg::Handle {
+    CHATWORK_WEB_BRAND_MARK.clone()
+}
+
+/// Inline monochrome `panel-left-close` SVG shown when the left sidebar is open (click to hide).
+static SIDEBAR_LEFT_CLOSE_ICON: LazyLock<svg::Handle> = LazyLock::new(|| {
+    svg::Handle::from_memory(
+        concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"##,
+            r##"<rect x="3" y="3" width="18" height="18" rx="2"/>"##,
+            r##"<line x1="9" y1="3" x2="9" y2="21"/>"##,
+            r##"<polyline points="16 15 13 12 16 9"/>"##,
+            r#"</svg>"#,
+        )
+        .as_bytes(),
+    )
+});
+
+/// Inline monochrome `panel-left-open` SVG shown when the left sidebar is collapsed (click to show).
+static SIDEBAR_LEFT_OPEN_ICON: LazyLock<svg::Handle> = LazyLock::new(|| {
+    svg::Handle::from_memory(
+        concat!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">"##,
+            r##"<rect x="3" y="3" width="18" height="18" rx="2"/>"##,
+            r##"<line x1="9" y1="3" x2="9" y2="21"/>"##,
+            r##"<polyline points="14 9 17 12 14 15"/>"##,
+            r#"</svg>"#,
+        )
+        .as_bytes(),
+    )
+});
+
+fn sidebar_toggle_icon(collapsed: bool) -> svg::Handle {
+    if collapsed {
+        SIDEBAR_LEFT_OPEN_ICON.clone()
+    } else {
+        SIDEBAR_LEFT_CLOSE_ICON.clone()
+    }
+}
+
+fn left_sidebar_toggle_tooltip(lang: Language, collapsed: bool) -> &'static str {
+    match (lang, collapsed) {
+        (Language::Vi, false) => "Ẩn sidebar trái",
+        (Language::Vi, true) => "Hiện sidebar trái",
+        (Language::En, false) => "Hide left sidebar",
+        (Language::En, true) => "Show left sidebar",
+        (Language::Ja, false) => "左サイドバーを隠す",
+        (Language::Ja, true) => "左サイドバーを表示",
+    }
+}
+
+/// Whether the subtle inspiring quote pill fits cleanly beside the Chatwork brand wordmark
+/// and navigation cluster in Chatwork Web 100% UI mode without clipping.
+fn should_show_web_ui_quote(left_wing_est_w: f32, left_reserved_px: f32) -> bool {
+    (left_wing_est_w - left_reserved_px) >= 96.0
+}
+
+/// Right-side header utility icon tint: live Chatwork Web Maruni soft-blue `#CADAF7` in Web UI mode,
+/// `p.header_text` for all other themes.
+fn header_utility_icon_color(web_ui: bool, p: theme::ChatworkPalette) -> Color {
+    if web_ui {
+        theme::hex(0xCADAF7)
+    } else {
+        p.header_text
+    }
+}
+
+fn truncate_for_px_with_mono(input: &str, available_px: f32, font_px: f32, is_mono: bool) -> String {
     let single_line = input.replace(['\r', '\n'], " ");
     let trimmed = single_line.trim();
-    let is_mono = theme::active_font_preset_id() != theme::FONT_PRESET_SYSTEM;
     let unit_px = (font_px * if is_mono { 0.61 } else { 0.56 }).max(5.0);
     let max_units = (available_px / unit_px).max(4.0);
 
@@ -329,12 +413,18 @@ fn truncate_for_px(input: &str, available_px: f32, font_px: f32) -> String {
     format!("{}…", out.trim_end())
 }
 
+fn truncate_for_px(input: &str, available_px: f32, font_px: f32) -> String {
+    let is_mono = !theme::is_proportional_ui_font();
+    truncate_for_px_with_mono(input, available_px, font_px, is_mono)
+}
+
 /// Renders the 48px Global Navigation Header with balanced 3-zone ergonomic layout:
 /// - Left wing: fixed sync status dot + Back/Forward arrows + clickable Inspiring Quote
 /// - Dead-center: responsive Global Search bar (`Ctrl+K` / `Cmd+K`)
 /// - Right wing: Chatwork action icons + Account profile trigger
 pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
     let p = theme::palette(state.is_dark());
+    let web_ui = theme::is_chatwork_web_ui_mode();
     let lang = resolve_language(state);
     let s = i18n::strings(lang);
 
@@ -347,7 +437,11 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         (logical_w * 0.28).clamp(210.0, 240.0)
     };
 
-    // 1. Far-left fixed controls: Sync Status Dot + Back/Forward navigation
+    // 1. Far-left fixed controls: Sync Status indicator (animated when syncing) + Back/Forward navigation
+    let is_syncing = matches!(
+        state.sync_status,
+        SyncStatus::Connecting | SyncStatus::Reconnecting { .. }
+    );
     let (sync_color, sync_label, is_disconnected) = match &state.sync_status {
         SyncStatus::Connected => (p.success, s.connected, false),
         SyncStatus::Connecting => (p.warning, s.connecting, false),
@@ -355,12 +449,24 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         SyncStatus::Disconnected | SyncStatus::Error(_) => (p.danger, s.offline, true),
     };
 
-    let sync_dot = container(space().width(9).height(9)).style(theme::avatar_circle(sync_color));
+    let sync_indicator: Element<'a, UiMessage> = if is_syncing {
+        icons::icon_rotated(
+            icons::refresh(),
+            13.0,
+            sync_color,
+            state.animation_spin_radians(),
+        )
+        .into()
+    } else {
+        container(space().width(9).height(9))
+            .style(theme::avatar_circle(sync_color))
+            .into()
+    };
     let sync_tooltip = format!("{sync_label} · {APP_NAME} v{APP_VERSION}");
 
     let sync_btn = tooltip(
-        button(sync_dot)
-            .padding([7, 7])
+        button(sync_indicator)
+            .padding(if is_syncing { [5, 5] } else { [7, 7] })
             .style(theme::header_icon_button)
             .on_press(if is_disconnected {
                 UiMessage::RetryReconnect
@@ -370,6 +476,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         container(
             text(sync_tooltip)
                 .size(11)
+                .font(theme::active_ui_font())
                 .shaping(text::Shaping::Advanced),
         )
         .padding([4, 8])
@@ -417,9 +524,89 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         .spacing(2)
         .align_y(Alignment::Center);
 
-    let mut left_row = row![nav_cluster].spacing(6).align_y(Alignment::Center);
-
+    let mut left_row = row![].spacing(6).align_y(Alignment::Center);
     let mut left_reserved_px = 86.0f32;
+
+    // Far-left Hide / Show Left Sidebar button (works across all classic & plugin themes)
+    let sidebar_toggle_btn = tooltip(
+        button(
+            container(icons::icon(
+                sidebar_toggle_icon(state.web_sidebar_collapsed),
+                15.0,
+                if state.web_sidebar_collapsed {
+                    p.header_text
+                } else {
+                    header_utility_icon_color(web_ui, p)
+                },
+            ))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+        )
+        .padding(0)
+        .width(Length::Fixed(28.0))
+        .height(Length::Fixed(28.0))
+        .style(if state.web_sidebar_collapsed {
+            theme::header_active_button
+        } else {
+            theme::header_icon_button
+        })
+        .on_press(UiMessage::WebToggleSidebarCollapsed),
+        container(
+            text(left_sidebar_toggle_tooltip(
+                lang,
+                state.web_sidebar_collapsed,
+            ))
+            .size(11)
+            .font(theme::active_ui_font())
+            .shaping(text::Shaping::Advanced),
+        )
+        .padding([4, 8])
+        .style(theme::tooltip_box),
+        tooltip::Position::Bottom,
+    )
+    .delay(Duration::from_millis(300));
+    left_row = left_row.push(sidebar_toggle_btn);
+    left_reserved_px += 32.0;
+
+    if web_ui {
+        // Authentic Chatwork Web compact brand mark + bold "Chatwork" wordmark on the far left
+        let brand_btn = tooltip(
+            button(
+                row![
+                    svg(chatwork_web_brand_mark())
+                        .width(Length::Fixed(20.0))
+                        .height(Length::Fixed(20.0))
+                        .content_fit(ContentFit::Contain),
+                    text("Chatwork")
+                        .size(15)
+                        .font(theme::font_bold())
+                        .color(p.header_text)
+                        .wrapping(text::Wrapping::None),
+                ]
+                .spacing(6)
+                .align_y(Alignment::Center),
+            )
+            .padding([4, 6])
+            .style(theme::header_icon_button)
+            .on_press(UiMessage::OpenAboutModal),
+            container(
+                text(format!("Chatwork · {APP_NAME} v{APP_VERSION}"))
+                    .size(11)
+                    .font(theme::active_ui_font())
+                    .shaping(text::Shaping::Advanced),
+            )
+            .padding([4, 8])
+            .style(theme::tooltip_box),
+            tooltip::Position::Bottom,
+        );
+        left_row = left_row.push(brand_btn);
+        left_reserved_px += 114.0;
+    }
+
+    left_row = left_row.push(nav_cluster);
+
     if state.offline_preview_mode {
         left_reserved_px += 58.0;
         left_row = left_row.push(
@@ -435,59 +622,79 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         );
     }
 
-    // Inspiring Quote strip replacing the old top-left brand logo
+    // Inspiring Quote strip (in Web UI mode, shown cleanly after the brand wordmark when wide enough)
     let quote = quote_for(lang, state.header_quote_index);
     let left_wing_est_w = if is_wide {
         ((logical_w - search_w - 48.0) / 2.0).max(160.0)
     } else {
-        (logical_w - search_w - 398.0).max(120.0)
+        (logical_w - search_w - if web_ui { 410.0 } else { 398.0 }).max(120.0)
     };
-    let quote_avail_px = (left_wing_est_w - left_reserved_px - 36.0).max(56.0);
-    let display_quote = truncate_for_px(quote.text, quote_avail_px, 12.0);
+    let show_quote = !web_ui || should_show_web_ui_quote(left_wing_est_w, left_reserved_px);
+    if show_quote {
+        let quote_avail_px = (left_wing_est_w - left_reserved_px - 36.0).max(56.0);
+        let display_quote = truncate_for_px(quote.text, quote_avail_px, 12.0);
+        let quote_icon_color = if web_ui {
+            p.header_text_muted
+        } else {
+            p.accent_primary
+        };
+        let quote_text_color = if web_ui {
+            p.header_text_muted
+        } else {
+            p.header_text
+        };
 
-    let quote_pill = tooltip(
-        button(
-            row![
-                icons::icon(icons::quote(), 13.0, p.accent_primary),
-                container(
-                    text(display_quote)
+        let quote_pill = tooltip(
+            button(
+                row![
+                    icons::icon(icons::quote(), 13.0, quote_icon_color),
+                    container(
+                        text(display_quote)
+                            .size(12)
+                            .font(theme::active_ui_font())
+                            .color(quote_text_color)
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced),
+                    )
+                    .width(Length::Fill)
+                    .clip(true),
+                ]
+                .spacing(7)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+            )
+            .padding([5, 9])
+            .width(Length::Fill)
+            .style(theme::header_icon_button)
+            .on_press(UiMessage::NextHeaderQuote),
+            container(
+                column![
+                    text(format!("“{}”", quote.text))
                         .size(12)
-                        .color(p.header_text)
-                        .wrapping(text::Wrapping::None)
+                        .font(theme::active_ui_font())
+                        .color(theme::contrast_text_for(if p.is_dark {
+                            theme::hex(0x0B0E12)
+                        } else {
+                            theme::hex(0x1E2936)
+                        }))
                         .shaping(text::Shaping::Advanced),
-                )
-                .width(Length::Fill)
-                .clip(true),
-            ]
-            .spacing(7)
-            .align_y(Alignment::Center)
-            .width(Length::Fill),
+                    text(format!("— {}  ·  {}", quote.author, next_quote_hint(lang)))
+                        .size(11)
+                        .font(theme::active_ui_font())
+                        .color(theme::hex(0xC8D4E3))
+                        .shaping(text::Shaping::Advanced),
+                ]
+                .spacing(4)
+                .max_width(360.0),
+            )
+            .padding([8, 11])
+            .style(theme::tooltip_box),
+            tooltip::Position::Bottom,
         )
-        .padding([5, 9])
-        .width(Length::Fill)
-        .style(theme::header_icon_button)
-        .on_press(UiMessage::NextHeaderQuote),
-        container(
-            column![
-                text(format!("“{}”", quote.text))
-                    .size(12)
-                    .color(theme::hex(0xFFFFFF))
-                    .shaping(text::Shaping::Advanced),
-                text(format!("— {}  ·  {}", quote.author, next_quote_hint(lang)))
-                    .size(11)
-                    .color(p.header_text_muted)
-                    .shaping(text::Shaping::Advanced),
-            ]
-            .spacing(4)
-            .max_width(360.0),
-        )
-        .padding([8, 11])
-        .style(theme::tooltip_box),
-        tooltip::Position::Bottom,
-    )
-    .delay(Duration::from_millis(250));
+        .delay(Duration::from_millis(250));
 
-    left_row = left_row.push(quote_pill);
+        left_row = left_row.push(quote_pill);
+    }
 
     let left_wing = container(left_row.width(Length::Fill))
         .width(Length::Fill)
@@ -495,68 +702,35 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         .align_y(Vertical::Center)
         .clip(true);
 
-    // 2. Dead-center ergonomic Global Search Bar (`Ctrl+Shift+K` / `⌘⇧K`)
+    // 2. Dead-center ergonomic Live Global Search Bar (`Ctrl+Shift+K` / `⌘⇧K`)
     let search_shortcut_label = search_shortcut_badge();
+    let has_search_query = !state.header_search_query.is_empty();
+    let search_icon_msg = if !state.header_search_query.trim().is_empty() {
+        UiMessage::HeaderSearchSubmit
+    } else {
+        UiMessage::OpenGlobalSearch
+    };
 
-    let search_bar = tooltip(
-        button(
-            container(
-                row![
-                    icons::icon(icons::search(), 14.0, p.header_text_muted),
-                    container(
-                        text(s.global_search_placeholder)
-                            .size(12)
-                            .color(p.header_text_muted)
-                            .wrapping(text::Wrapping::None)
-                            .shaping(text::Shaping::Advanced),
-                    )
-                    .width(Length::Fill)
-                    .clip(true),
-                    container(
-                        text(search_shortcut_label)
-                            .size(10)
-                            .font(theme::font_mono())
-                            .color(p.header_text_muted)
-                            .wrapping(text::Wrapping::None),
-                    )
-                    .padding([2, 6])
-                    .style(move |_: &iced::Theme| iced::widget::container::Style {
-                        background: Some(iced::Background::Color(theme::hex_alpha(0xFFFFFF, 0.09))),
-                        border: iced::Border {
-                            color: theme::hex_alpha(0xFFFFFF, 0.18),
-                            width: 1.0,
-                            radius: 4.0.into(),
-                        },
-                        snap: true,
-                        ..Default::default()
-                    }),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center)
-                .width(Length::Fill),
-            )
-            .padding([6, 12])
-            .width(Length::Fixed(search_w))
-            .style(move |_: &iced::Theme| iced::widget::container::Style {
-                background: Some(iced::Background::Color(p.header_input_bg)),
-                border: iced::Border {
-                    color: theme::hex_alpha(0xFFFFFF, 0.16),
-                    width: 1.0,
-                    radius: 8.0.into(),
-                },
-                snap: true,
-                ..Default::default()
-            }),
-        )
-        .padding(0)
+    let search_icon_btn = tooltip(
+        button(icons::icon(
+            icons::search(),
+            14.0,
+            if has_search_query {
+                p.header_text
+            } else {
+                p.header_text_muted
+            },
+        ))
+        .padding([6, 6])
         .style(theme::header_icon_button)
-        .on_press(UiMessage::OpenGlobalSearch),
+        .on_press(search_icon_msg),
         container(
             text(format!(
                 "{} ({search_shortcut_label})",
                 s.global_search_placeholder.trim_end_matches(&['.', '…'][..])
             ))
             .size(11)
+            .font(theme::active_ui_font())
             .shaping(text::Shaping::Advanced),
         )
         .padding([4, 8])
@@ -565,20 +739,126 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
     )
     .delay(Duration::from_millis(350));
 
-    let center_zone = container(search_bar)
+    let live_search_input = if web_ui {
+        text_input(s.global_search_placeholder, &state.header_search_query)
+            .id(state.header_search_input_id.clone())
+            .on_input(UiMessage::HeaderSearchQueryChanged)
+            .on_submit(UiMessage::HeaderSearchSubmit)
+            .font(theme::active_ui_font())
+            .size(13)
+            .padding([4, 4])
+            .width(Length::Fill)
+            .style(move |theme_ref: &iced::Theme, _status: text_input::Status| {
+                let pal = theme::palette_from_theme(theme_ref);
+                text_input::Style {
+                    background: Background::Color(Color::TRANSPARENT),
+                    border: Border::default(),
+                    icon: pal.header_text_muted,
+                    placeholder: pal.header_text_muted,
+                    value: pal.header_text,
+                    selection: theme::hex(0x2E5190),
+                }
+            })
+    } else {
+        text_input(s.global_search_placeholder, &state.header_search_query)
+            .id(state.header_search_input_id.clone())
+            .on_input(UiMessage::HeaderSearchQueryChanged)
+            .on_submit(UiMessage::HeaderSearchSubmit)
+            .font(theme::active_ui_font())
+            .size(13)
+            .padding([4, 6])
+            .width(Length::Fill)
+            .style(theme::header_search_input)
+    };
+
+    let trailing_accessory: Element<'a, UiMessage> = if has_search_query {
+        button(icons::icon(icons::close(), 12.0, p.header_text_muted))
+            .padding(if web_ui { [4, 5] } else { [5, 6] })
+            .style(theme::header_icon_button)
+            .on_press(UiMessage::HeaderSearchQueryChanged(String::new()))
+            .into()
+    } else {
+        button(
+            container(
+                text(search_shortcut_label)
+                    .size(10)
+                    .font(theme::font_mono())
+                    .color(p.header_text_muted)
+                    .wrapping(text::Wrapping::None),
+            )
+            .padding([2, 6])
+            .style(move |_: &iced::Theme| container::Style {
+                background: Some(Background::Color(if web_ui {
+                    theme::hex(0x13202F)
+                } else {
+                    theme::hex_alpha(0xFFFFFF, 0.09)
+                })),
+                border: Border {
+                    color: if web_ui {
+                        theme::hex(0x36506E)
+                    } else {
+                        theme::hex_alpha(0xFFFFFF, 0.18)
+                    },
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                snap: true,
+                ..Default::default()
+            }),
+        )
+        .padding(0)
+        .style(theme::header_icon_button)
+        .on_press(UiMessage::OpenGlobalSearch)
+        .into()
+    };
+
+    let search_bar_el: Element<'a, UiMessage> = if web_ui {
+        container(
+            row![search_icon_btn, live_search_input, trailing_accessory]
+                .spacing(2)
+                .align_y(Alignment::Center)
+                .width(Length::Fill),
+        )
+        .padding([0, 5])
+        .width(Length::Fixed(search_w))
+        .height(Length::Fixed(32.0))
+        .align_y(Vertical::Center)
+        .style(|_: &iced::Theme| container::Style {
+            background: Some(Background::Color(theme::hex(0x182D46))),
+            border: Border {
+                color: theme::hex(0x36506E),
+                width: 1.0,
+                radius: 5.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+            ..Default::default()
+        })
+        .into()
+    } else {
+        row![search_icon_btn, live_search_input, trailing_accessory]
+            .spacing(4)
+            .align_y(Alignment::Center)
+            .width(Length::Fixed(search_w))
+            .into()
+    };
+
+    let center_zone = container(search_bar_el)
         .width(Length::Fixed(search_w))
         .height(Length::Fill)
         .align_x(Horizontal::Center)
         .align_y(Vertical::Center);
 
     // 3. Right Action Buttons matching Web Chatwork Header
+    let utility_icon_color = header_utility_icon_color(web_ui, p);
+
     // New Group Chat (+)
     let new_group_btn = tooltip(
-        button(icons::icon(icons::plus(), 17.0, p.header_text))
+        button(icons::icon(icons::plus(), 17.0, utility_icon_color))
             .padding([6, 8])
             .style(theme::header_icon_button)
             .on_press(UiMessage::OpenCreateGroupModal),
-        container(text(s.new_group_chat).size(11))
+        container(text(s.new_group_chat).size(11).font(theme::active_ui_font()))
             .padding([4, 8])
             .style(theme::tooltip_box),
         tooltip::Position::Bottom,
@@ -587,7 +867,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
     // My Tasks + badge
     let tasks_content = if state.total_my_tasks_count > 0 {
         row![
-            icons::icon(icons::tasks(), 16.0, p.header_text),
+            icons::icon(icons::tasks(), 16.0, utility_icon_color),
             container(
                 text(format_badge_count(state.total_my_tasks_count))
                     .size(10)
@@ -599,7 +879,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         .spacing(4)
         .align_y(Alignment::Center)
     } else {
-        row![icons::icon(icons::tasks(), 16.0, p.header_text)].align_y(Alignment::Center)
+        row![icons::icon(icons::tasks(), 16.0, utility_icon_color)].align_y(Alignment::Center)
     };
     let tasks_btn = tooltip(
         button(tasks_content)
@@ -608,7 +888,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
             .on_press(UiMessage::OpenTasksGlobalModal(
                 TasksGlobalTab::AssignedToMe,
             )),
-        container(text(s.my_tasks).size(11))
+        container(text(s.my_tasks).size(11).font(theme::active_ui_font()))
             .padding([4, 8])
             .style(theme::tooltip_box),
         tooltip::Position::Bottom,
@@ -618,7 +898,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
     let pending_contacts = state.incoming_requests.len() as u32;
     let contacts_content = if pending_contacts > 0 {
         row![
-            icons::icon(icons::contacts(), 16.0, p.header_text),
+            icons::icon(icons::contacts(), 16.0, utility_icon_color),
             container(
                 text(format_badge_count(pending_contacts))
                     .size(10)
@@ -630,14 +910,14 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         .spacing(4)
         .align_y(Alignment::Center)
     } else {
-        row![icons::icon(icons::contacts(), 16.0, p.header_text)].align_y(Alignment::Center)
+        row![icons::icon(icons::contacts(), 16.0, utility_icon_color)].align_y(Alignment::Center)
     };
     let contacts_btn = tooltip(
         button(contacts_content)
             .padding([6, 8])
             .style(theme::header_icon_button)
             .on_press(UiMessage::OpenContactsModal),
-        container(text(s.contacts).size(11))
+        container(text(s.contacts).size(11).font(theme::active_ui_font()))
             .padding([4, 8])
             .style(theme::tooltip_box),
         tooltip::Position::Bottom,
@@ -645,11 +925,11 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
 
     // Bookmarks
     let bookmarks_btn = tooltip(
-        button(icons::icon(icons::bookmark(), 16.0, p.header_text))
+        button(icons::icon(icons::bookmark(), 16.0, utility_icon_color))
             .padding([6, 8])
             .style(theme::header_icon_button)
             .on_press(UiMessage::OpenTasksGlobalModal(TasksGlobalTab::Bookmarks)),
-        container(text(s.bookmarks).size(11))
+        container(text(s.bookmarks).size(11).font(theme::active_ui_font()))
             .padding([4, 8])
             .style(theme::tooltip_box),
         tooltip::Position::Bottom,
@@ -659,7 +939,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
     let pending_scheduled = state.total_pending_scheduled_count();
     let scheduled_content = if pending_scheduled > 0 {
         row![
-            icons::icon(icons::clock(), 16.0, p.header_text),
+            icons::icon(icons::clock(), 16.0, utility_icon_color),
             container(
                 text(format_badge_count(
                     pending_scheduled.min(u32::MAX as usize) as u32
@@ -673,7 +953,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         .spacing(4)
         .align_y(Alignment::Center)
     } else {
-        row![icons::icon(icons::clock(), 16.0, p.header_text)].align_y(Alignment::Center)
+        row![icons::icon(icons::clock(), 16.0, utility_icon_color)].align_y(Alignment::Center)
     };
     let scheduled_btn = tooltip(
         button(scheduled_content)
@@ -683,6 +963,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         container(
             text(scheduled_messages_tooltip(lang, pending_scheduled))
                 .size(11)
+                .font(theme::active_ui_font())
                 .shaping(text::Shaping::Advanced),
         )
         .padding([4, 8])
@@ -690,15 +971,26 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         tooltip::Position::Bottom,
     );
 
-    // Refresh
+    // Refresh (rotates smoothly while syncing/reconnecting)
+    let refresh_icon = if is_syncing {
+        icons::icon_rotated(
+            icons::refresh(),
+            15.0,
+            utility_icon_color,
+            state.animation_spin_radians(),
+        )
+    } else {
+        icons::icon(icons::refresh(), 15.0, utility_icon_color)
+    };
     let refresh_btn = tooltip(
-        button(icons::icon(icons::refresh(), 15.0, p.header_text))
+        button(refresh_icon)
             .padding([6, 8])
             .style(theme::header_icon_button)
             .on_press(UiMessage::RefreshAllData),
         container(
             text(format!("{} ({})", s.refresh, refresh_shortcut_badge()))
                 .size(11)
+                .font(theme::active_ui_font())
                 .shaping(text::Shaping::Advanced),
         )
         .padding([4, 8])
@@ -717,7 +1009,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
                 icons::moon()
             },
             16.0,
-            p.header_text,
+            utility_icon_color,
         ))
         .padding([6, 8])
         .style(theme::header_icon_button)
@@ -725,6 +1017,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         container(
             text(theme_toggle_tooltip(lang, &active_theme_label))
                 .size(11)
+                .font(theme::active_ui_font())
                 .shaping(text::Shaping::Advanced),
         )
         .padding([4, 8])
@@ -734,13 +1027,14 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
 
     // Keyboard Shortcuts Guide
     let shortcuts_btn = tooltip(
-        button(icons::icon(icons::keyboard(), 16.0, p.header_text))
+        button(icons::icon(icons::keyboard(), 16.0, utility_icon_color))
             .padding([6, 8])
             .style(theme::header_icon_button)
             .on_press(UiMessage::OpenShortcutsGuideModal),
         container(
             text(shortcuts_guide_tooltip(lang))
                 .size(11)
+                .font(theme::active_ui_font())
                 .shaping(text::Shaping::Advanced),
         )
         .padding([4, 8])
@@ -750,7 +1044,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
 
     // THK Settings Gear
     let settings_btn = tooltip(
-        button(icons::icon(icons::settings(), 16.0, p.header_text))
+        button(icons::icon(icons::settings(), 16.0, utility_icon_color))
             .padding([6, 8])
             .style(theme::header_icon_button)
             .on_press(UiMessage::OpenSettingsModal(SettingsTab::General)),
@@ -761,6 +1055,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
                 settings_shortcut_badge()
             ))
             .size(11)
+            .font(theme::active_ui_font())
             .shaping(text::Shaping::Advanced),
         )
         .padding([4, 8])
@@ -799,7 +1094,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
     })
     .on_press(UiMessage::ToggleHeaderProfileMenu);
 
-    let right_group = row![
+    let mut right_group = row![
         new_group_btn,
         tasks_btn,
         contacts_btn,
@@ -809,10 +1104,27 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         theme_btn,
         shortcuts_btn,
         settings_btn,
-        profile_btn,
     ]
     .spacing(3)
     .align_y(Alignment::Center);
+
+    if web_ui {
+        // Subtle 1px #36506E vertical divider (22px height) matching www.chatwork.com Maruni header
+        let profile_divider = container(
+            container(space().width(1).height(22))
+                .width(Length::Fixed(1.0))
+                .height(Length::Fixed(22.0))
+                .style(|_: &iced::Theme| container::Style {
+                    background: Some(Background::Color(theme::hex(0x36506E))),
+                    snap: true,
+                    ..Default::default()
+                }),
+        )
+        .padding([0, 4]);
+        right_group = right_group.push(profile_divider);
+    }
+
+    right_group = right_group.push(profile_btn);
 
     let right_wing = container(right_group)
         .width(if is_wide { Length::Fill } else { Length::Shrink })
@@ -880,6 +1192,7 @@ pub fn profile_menu_overlay<'a>(state: &'a NativeAppState) -> Option<Element<'a,
         identity_col = identity_col.push(
             text(format!("@{chatwork_id}"))
                 .size(11)
+                .font(theme::active_ui_font())
                 .color(p.text_secondary),
         );
     }
@@ -887,6 +1200,7 @@ pub fn profile_menu_overlay<'a>(state: &'a NativeAppState) -> Option<Element<'a,
         identity_col = identity_col.push(
             text(truncate_chars(org, 30))
                 .size(11)
+                .font(theme::active_ui_font())
                 .color(p.text_muted),
         );
     }
@@ -905,7 +1219,10 @@ pub fn profile_menu_overlay<'a>(state: &'a NativeAppState) -> Option<Element<'a,
         button(
             row![
                 icons::icon(icon_handle, 15.0, tint),
-                text(label).size(13).color(tint),
+                text(label)
+                    .size(13)
+                    .font(theme::active_ui_font())
+                    .color(tint),
             ]
             .spacing(10)
             .align_y(Alignment::Center)
@@ -919,6 +1236,7 @@ pub fn profile_menu_overlay<'a>(state: &'a NativeAppState) -> Option<Element<'a,
 
     let host_badge = text(state.host_url.trim_start_matches("https://"))
         .size(10)
+        .font(theme::active_ui_font())
         .color(p.text_muted);
 
     let is_dark = state.is_dark();
@@ -933,6 +1251,7 @@ pub fn profile_menu_overlay<'a>(state: &'a NativeAppState) -> Option<Element<'a,
             container(
                 text(appearance_themes_menu_label(lang))
                     .size(13)
+                    .font(theme::active_ui_font())
                     .color(p.text_primary)
                     .wrapping(text::Wrapping::None)
                     .shaping(text::Shaping::Advanced),
@@ -941,6 +1260,7 @@ pub fn profile_menu_overlay<'a>(state: &'a NativeAppState) -> Option<Element<'a,
             .clip(true),
             text(truncate_chars(&active_theme_label, 14))
                 .size(11)
+                .font(theme::active_ui_font())
                 .color(p.text_muted)
                 .wrapping(text::Wrapping::None)
                 .shaping(text::Shaping::Advanced),
@@ -1043,7 +1363,7 @@ fn render_avatar<'a>(
             .width(Length::Fixed(size))
             .height(Length::Fixed(size))
             .content_fit(ContentFit::Cover)
-            .border_radius(size / 2.0)
+            .filter_method(image::FilterMethod::Linear)
             .into()
     } else {
         container(
@@ -1128,5 +1448,43 @@ mod tests {
             assert!(theme_toggle_tooltip(lang, "Tokyo Night").contains("Tokyo Night"));
             assert!(!appearance_themes_menu_label(lang).is_empty());
         }
+    }
+
+    #[test]
+    fn web_ui_header_brand_mark_quote_visibility_and_proportional_truncation() {
+        let _mark = chatwork_web_brand_mark();
+
+        // Live Maruni header utility icon tint (#CADAF7 in Web UI mode vs header_text elsewhere)
+        let (_, web_light) = theme::resolve_builtin_palette("chatwork-web-100").unwrap();
+        let (_, web_dark) = theme::resolve_builtin_palette("chatwork-web-dark-100").unwrap();
+        assert_eq!(header_utility_icon_color(true, web_light), theme::hex(0xCADAF7));
+        assert_eq!(header_utility_icon_color(true, web_dark), theme::hex(0xCADAF7));
+        assert_eq!(
+            header_utility_icon_color(false, theme::LIGHT),
+            theme::LIGHT.header_text
+        );
+
+        // Narrow window hides subtle quote so Chatwork brand mark + nav never clip
+        assert!(!should_show_web_ui_quote(210.0, 200.0));
+        // Wide window shows subtle quote cleanly after brand wordmark + nav
+        assert!(should_show_web_ui_quote(365.0, 200.0));
+        assert!(should_show_web_ui_quote(440.0, 200.0));
+
+        // Proportional sans-serif (Web UI mode) fits narrow Latin titles cleanly without premature truncation
+        let sample = "Initial illumination list: III-111";
+        let mono_trunc = truncate_for_px_with_mono(sample, 180.0, 12.0, true);
+        let sans_trunc = truncate_for_px_with_mono(sample, 180.0, 12.0, false);
+        assert!(mono_trunc.ends_with('…'));
+        assert_eq!(sans_trunc, sample);
+
+        // Far-left Hide/Show sidebar toggle icons & localized tooltips across all 3 languages
+        let _open_icon = sidebar_toggle_icon(true);
+        let _close_icon = sidebar_toggle_icon(false);
+        assert_eq!(left_sidebar_toggle_tooltip(Language::Vi, false), "Ẩn sidebar trái");
+        assert_eq!(left_sidebar_toggle_tooltip(Language::Vi, true), "Hiện sidebar trái");
+        assert_eq!(left_sidebar_toggle_tooltip(Language::En, false), "Hide left sidebar");
+        assert_eq!(left_sidebar_toggle_tooltip(Language::En, true), "Show left sidebar");
+        assert_eq!(left_sidebar_toggle_tooltip(Language::Ja, false), "左サイドバーを隠す");
+        assert_eq!(left_sidebar_toggle_tooltip(Language::Ja, true), "左サイドバーを表示");
     }
 }

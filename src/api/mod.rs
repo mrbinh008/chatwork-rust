@@ -10,6 +10,7 @@ pub mod files;
 pub mod gateway;
 pub mod mcp_server;
 pub mod models;
+pub mod profile;
 pub mod rooms;
 pub mod search;
 pub mod sync;
@@ -592,6 +593,117 @@ impl ChatworkClient {
             }
             Err(err) => Err(err),
         }
+    }
+
+    /// POST to a Chatwork legacy `CW.fileUpload` endpoint (`edit_profile_avatar_image.php`,
+    /// `edit_profile_cover_image.php`):
+    /// `POST /gateway/{endpoint}?_f=1&myid={my_id}&_v=1.80a&_av=5&_t={token}` with raw
+    /// `multipart/form-data` (no `pdata` wrapper), HTML-entity-unescaped JSON parsing,
+    /// `result.header_error` checking, and automatic single `_t` refresh retry on `TokenInvalid`.
+    #[allow(dead_code)]
+    pub(crate) async fn post_gateway_legacy_file_upload(
+        &self,
+        endpoint: &str,
+        build_form: impl Fn() -> Result<reqwest::multipart::Form, ApiError>,
+    ) -> Result<Value, ApiError> {
+        match self
+            .post_gateway_legacy_file_upload_once(endpoint, &build_form)
+            .await
+        {
+            Ok(val) => Ok(val),
+            Err(ApiError::TokenInvalid(_)) => {
+                info!(
+                    "Gateway token invalid on fileUpload '{}', refreshing _t and retrying once",
+                    endpoint
+                );
+                self.refresh_access_token().await?;
+                self.post_gateway_legacy_file_upload_once(endpoint, &build_form)
+                    .await
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    #[allow(dead_code)]
+    async fn post_gateway_legacy_file_upload_once(
+        &self,
+        endpoint: &str,
+        build_form: &impl Fn() -> Result<reqwest::multipart::Form, ApiError>,
+    ) -> Result<Value, ApiError> {
+        let path = if endpoint.starts_with('/') {
+            endpoint.to_string()
+        } else {
+            format!("/gateway/{endpoint}")
+        };
+        let full = format!("{}{}", self.inner.base_url, path);
+        let mut url = url::Url::parse(&full)
+            .map_err(|e| ApiError::InvalidInput(format!("invalid gateway URL '{full}': {e}")))?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("_f", "1");
+            pairs.append_pair("myid", &self.inner.my_id.to_string());
+            pairs.append_pair("_v", PROTOCOL_VERSION);
+            pairs.append_pair("_av", APP_PROTOCOL_VERSION);
+            pairs.append_pair("_t", &self.access_token());
+        }
+
+        let form = build_form()?;
+        let resp = self.inner.http.post(url).multipart(form).send().await?;
+        let status = resp.status();
+        if let Err(err) = self.check_http_status(&resp) {
+            if matches!(err, ApiError::HttpStatus { .. }) {
+                let body_snippet = resp
+                    .text()
+                    .await
+                    .unwrap_or_default()
+                    .chars()
+                    .take(300)
+                    .collect::<String>();
+                return Err(ApiError::HttpStatus {
+                    status: status.as_u16(),
+                    body: body_snippet,
+                });
+            }
+            return Err(err);
+        }
+
+        let raw_text = resp.text().await?;
+        let trimmed = raw_text.trim();
+        if trimmed.is_empty() {
+            return Err(ApiError::Parse(format!(
+                "empty response body from gateway upload '{endpoint}'"
+            )));
+        }
+        if trimmed.starts_with('<') && html_looks_like_login_page(trimmed) {
+            return Err(ApiError::SessionExpired(format!(
+                "gateway upload '{endpoint}' returned HTML login page"
+            )));
+        }
+
+        let decoded = profile::unescape_legacy_upload_response(trimmed);
+        let json: Value = serde_json::from_str(&decoded).map_err(|e| {
+            let preview: String = decoded.chars().take(240).collect();
+            warn!(
+                "Failed to parse Chatwork fileUpload JSON from '{}': {} | preview={:?}",
+                endpoint, e, preview
+            );
+            ApiError::Parse(format!("invalid JSON from '{endpoint}': {e}"))
+        })?;
+
+        check_gateway_status_for(endpoint, &json)?;
+        if let Some(header_err) = json
+            .get("result")
+            .and_then(|r| r.get("header_error"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Err(ApiError::GatewayError {
+                code: header_err.to_string(),
+                message: format!("[{endpoint}] upload failed: {header_err}"),
+            });
+        }
+        Ok(json)
     }
 
     fn build_pdata_json(&self, pdata: &Value, include_version_fields: bool) -> Result<String, ApiError> {

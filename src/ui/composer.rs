@@ -18,12 +18,13 @@
 use std::collections::HashSet;
 
 use iced::alignment;
+use iced::border::Border;
 use iced::keyboard::{self, key};
 use iced::widget::{
     button, checkbox, column, container, opaque, row, rule, scrollable, space, text, text_editor,
     tooltip,
 };
-use iced::{Element, Length, Padding};
+use iced::{Background, Element, Length, Padding, Theme};
 
 use crate::config::ToolbarButtonKind;
 use crate::domain::bbcode::CHATWORK_EMOTICONS;
@@ -32,7 +33,8 @@ use crate::domain::mention::{extract_tagged_member_ids, MentionCandidate};
 use crate::domain::shortcuts::{KeyCombo, ShortcutAction, ShortcutMap};
 use crate::ui::icons;
 use crate::ui::message_card::{
-    format_file_size, render_avatar, resolve_best_sender_name, resolved_lang, styled_tooltip,
+    format_file_size, render_animated_emoticon_icon, render_avatar, resolve_best_sender_name,
+    resolved_lang, styled_tooltip,
 };
 use crate::ui::state::{NativeAppState, RoomItem, UiMessage};
 use crate::ui::theme::{self, ChatworkPalette};
@@ -50,13 +52,13 @@ enum ComposerToolbarMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct ComposerEditorHeightSpec {
-    height: Length,
-    min_height: f32,
-    max_height: f32,
-    outer_max_height: f32,
-    padding: [u16; 2],
-    bottom_pad: f32,
+pub(crate) struct ComposerEditorHeightSpec {
+    pub(crate) height: Length,
+    pub(crate) min_height: f32,
+    pub(crate) max_height: f32,
+    pub(crate) outer_max_height: f32,
+    pub(crate) padding: [u16; 2],
+    pub(crate) bottom_pad: f32,
 }
 
 /// Compute `text_editor` sizing so:
@@ -66,7 +68,7 @@ struct ComposerEditorHeightSpec {
 /// - In **compact** mode (`expanded == false`), `text_editor` grows smoothly via `Length::Shrink`
 ///   between `base_min_h` and `compact_max_h` (accounting for Iced 0.14.2's post-clamp
 ///   `padding.y()` expansion) and scrolls natively once content exceeds `compact_max_h`.
-fn composer_editor_height_spec(
+pub(crate) fn composer_editor_height_spec(
     expanded: bool,
     is_short_window: bool,
     base_editor_height: f32,
@@ -257,52 +259,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
     // `text_editor` child index NEVER shifts when scheduled items appear/disappear!)
     let pending_scheduled = state.pending_scheduled_count_for_room(room.room_id);
     let scheduled_banner_slot: Element<'a, UiMessage> = if pending_scheduled > 0 {
-        let sched_label = match lang {
-            Language::Vi => format!("Có {pending_scheduled} tin nhắn hẹn giờ trong phòng này"),
-            Language::Ja => format!("このチャットに予約メッセージが {pending_scheduled} 件あります"),
-            Language::En => {
-                if pending_scheduled == 1 {
-                    "1 scheduled message in this room".to_string()
-                } else {
-                    format!("{pending_scheduled} scheduled messages in this room")
-                }
-            }
-        };
-        let manage_label = match lang {
-            Language::Vi => "Quản lý",
-            Language::Ja => "管理",
-            Language::En => "Manage",
-        };
-        let sched_bar = container(
-            row![
-                icons::icon(icons::clock(), 14.0, p.accent_primary),
-                text(sched_label)
-                    .size(11.5)
-                    .font(theme::font_semibold())
-                    .color(p.text_primary)
-                    .wrapping(text::Wrapping::WordOrGlyph)
-                    .shaping(text::Shaping::Advanced),
-                space::horizontal(),
-                button(
-                    text(manage_label)
-                        .size(11.0)
-                        .font(theme::font_semibold())
-                        .color(p.accent_primary)
-                        .shaping(text::Shaping::Advanced),
-                )
-                .padding([2, 8])
-                .style(theme::secondary_button)
-                .on_press(UiMessage::OpenScheduledListModal),
-            ]
-            .spacing(7.0)
-            .align_y(alignment::Vertical::Center)
-            .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .padding([5, 10])
-        .style(theme::subtle_card);
-
-        container(sched_bar)
+        container(render_scheduled_banner(&p, lang, pending_scheduled))
             .width(Length::Fill)
             .padding(Padding {
                 top: 0.0,
@@ -317,37 +274,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
 
     // Fixed `inner_col` slot [2]: Edit-Mode Banner
     let edit_banner_slot: Element<'a, UiMessage> = if state.composer.editing_message.is_some() {
-        let edit_bar = container(
-            row![
-                icons::icon(icons::edit(), 14.0, p.warning),
-                text(s.editing_message)
-                    .size(12.0)
-                    .font(theme::font_semibold())
-                    .color(p.text_primary)
-                    .shaping(text::Shaping::Advanced),
-                space::horizontal(),
-                button(
-                    row![
-                        icons::icon(icons::close(), 12.0, p.text_secondary),
-                        text(s.cancel_edit)
-                            .size(11.5)
-                            .shaping(text::Shaping::Advanced),
-                    ]
-                    .spacing(4.0)
-                    .align_y(alignment::Vertical::Center),
-                )
-                .padding([3, 8])
-                .style(theme::secondary_button)
-                .on_press(UiMessage::CancelEditMessage),
-            ]
-            .spacing(8.0)
-            .align_y(alignment::Vertical::Center),
-        )
-        .width(Length::Fill)
-        .padding([6, 10])
-        .style(theme::edit_banner);
-
-        container(edit_bar)
+        container(render_edit_banner(&p, lang))
             .width(Length::Fill)
             .padding(Padding {
                 top: 0.0,
@@ -360,62 +287,18 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         empty_slot()
     };
 
-    // Fixed `inner_col` slot [2]: Pending File Attachments Strip
+    // Fixed `inner_col` slot [3]: Pending File Attachments Strip
     let attachments_slot: Element<'a, UiMessage> = if !state.composer.pending_attachments.is_empty()
     {
-        let chips: Vec<Element<'a, UiMessage>> = state
-            .composer
-            .pending_attachments
-            .iter()
-            .enumerate()
-            .map(|(idx, att)| {
-                let icon_handle = if att.is_image {
-                    icons::image_file()
-                } else {
-                    icons::files()
-                };
-                let remove_btn = button(icons::icon(icons::close(), 11.0, p.text_secondary))
-                    .padding([2, 3])
-                    .style(theme::ghost_button)
-                    .on_press(UiMessage::RemovePendingAttachment(idx));
-
-                container(
-                    row![
-                        icons::icon(icon_handle, 14.0, p.accent_primary),
-                        text(att.filename.clone())
-                            .size(12.0)
-                            .font(theme::font_semibold())
-                            .color(p.text_primary)
-                            .shaping(text::Shaping::Advanced),
-                        text(format!("({})", format_file_size(att.size_bytes)))
-                            .size(11.0)
-                            .color(p.text_secondary),
-                        remove_btn,
-                    ]
-                    .spacing(6.0)
-                    .align_y(alignment::Vertical::Center),
-                )
-                .padding([4, 8])
-                .style(theme::subtle_card)
-                .into()
+        container(render_attachments_strip(state, &p))
+            .width(Length::Fill)
+            .padding(Padding {
+                top: 0.0,
+                right: 0.0,
+                bottom: 6.0,
+                left: 0.0,
             })
-            .collect();
-
-        container(
-            row(chips)
-                .spacing(6.0)
-                .align_y(alignment::Vertical::Center)
-                .wrap()
-                .vertical_spacing(5.0),
-        )
-        .width(Length::Fill)
-        .padding(Padding {
-            top: 0.0,
-            right: 0.0,
-            bottom: 6.0,
-            left: 0.0,
-        })
-        .into()
+            .into()
     } else {
         empty_slot()
     };
@@ -454,6 +337,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         state.composer.editor_height,
     );
 
+    let web_ui = theme::is_chatwork_web_ui_mode();
     let editor = text_editor(&state.composer.content)
         .id(state.composer.editor_id.clone())
         .placeholder(s.composer_placeholder)
@@ -462,9 +346,13 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         .min_height(height_spec.min_height)
         .max_height(height_spec.max_height)
         .padding(height_spec.padding)
-        .size(13.5)
+        .size(14.0)
         .wrapping(text::Wrapping::WordOrGlyph)
-        .style(theme::composer_editor)
+        .style(if web_ui {
+            web_ui_composer_editor
+        } else {
+            theme::composer_editor
+        })
         .key_binding(move |key_press| {
             handle_composer_key_binding(
                 key_press,
@@ -515,7 +403,11 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
     // Fixed `stack_col` slot [3]: Top border + composer panel
     let composer_panel_slot: Element<'a, UiMessage> = container(
         column![
-            rule::horizontal(1).style(theme::subtle_rule),
+            rule::horizontal(1).style(if web_ui {
+                web_ui_composer_top_rule
+            } else {
+                theme::subtle_rule
+            }),
             container(inner_col)
                 .width(Length::Fill)
                 .height(if expanded {
@@ -563,8 +455,150 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
     .into()
 }
 
+/// Pending scheduled messages banner reused by both default and Web Classic composers.
+pub(crate) fn render_scheduled_banner<'a>(
+    p: &ChatworkPalette,
+    lang: Language,
+    pending_scheduled: usize,
+) -> Element<'a, UiMessage> {
+    let sched_label = match lang {
+        Language::Vi => format!("Có {pending_scheduled} tin nhắn hẹn giờ trong phòng này"),
+        Language::Ja => format!("このチャットに予約メッセージが {pending_scheduled} 件あります"),
+        Language::En => {
+            if pending_scheduled == 1 {
+                "1 scheduled message in this room".to_string()
+            } else {
+                format!("{pending_scheduled} scheduled messages in this room")
+            }
+        }
+    };
+    let manage_label = match lang {
+        Language::Vi => "Quản lý",
+        Language::Ja => "管理",
+        Language::En => "Manage",
+    };
+    container(
+        row![
+            icons::icon(icons::clock(), 14.0, p.accent_primary),
+            text(sched_label)
+                .size(12.0)
+                .font(theme::font_semibold())
+                .color(p.text_primary)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .shaping(text::Shaping::Advanced),
+            space::horizontal(),
+            button(
+                text(manage_label)
+                    .size(11.0)
+                    .font(theme::font_semibold())
+                    .color(p.accent_primary)
+                    .shaping(text::Shaping::Advanced),
+            )
+            .padding([2, 8])
+            .style(theme::secondary_button)
+            .on_press(UiMessage::OpenScheduledListModal),
+        ]
+        .spacing(7.0)
+        .align_y(alignment::Vertical::Center)
+        .width(Length::Fill),
+    )
+    .width(Length::Fill)
+    .padding([5, 10])
+    .style(theme::subtle_card)
+    .into()
+}
+
+/// Active edit-mode banner reused by both default and Web Classic composers.
+pub(crate) fn render_edit_banner<'a>(
+    p: &ChatworkPalette,
+    lang: Language,
+) -> Element<'a, UiMessage> {
+    let s = strings(lang);
+    container(
+        row![
+            icons::icon(icons::edit(), 14.0, p.warning),
+            text(s.editing_message)
+                .size(12.0)
+                .font(theme::font_semibold())
+                .color(p.text_primary)
+                .shaping(text::Shaping::Advanced),
+            space::horizontal(),
+            button(
+                row![
+                    icons::icon(icons::close(), 12.0, p.text_secondary),
+                    text(s.cancel_edit)
+                        .size(12.0)
+                        .shaping(text::Shaping::Advanced),
+                ]
+                .spacing(4.0)
+                .align_y(alignment::Vertical::Center),
+            )
+            .padding([3, 8])
+            .style(theme::secondary_button)
+            .on_press(UiMessage::CancelEditMessage),
+        ]
+        .spacing(8.0)
+        .align_y(alignment::Vertical::Center),
+    )
+    .width(Length::Fill)
+    .padding([6, 10])
+    .style(theme::edit_banner)
+    .into()
+}
+
+/// Pending file attachments strip reused by both default and Web Classic composers.
+pub(crate) fn render_attachments_strip<'a>(
+    state: &'a NativeAppState,
+    p: &ChatworkPalette,
+) -> Element<'a, UiMessage> {
+    let chips: Vec<Element<'a, UiMessage>> = state
+        .composer
+        .pending_attachments
+        .iter()
+        .enumerate()
+        .map(|(idx, att)| {
+            let icon_handle = if att.is_image {
+                icons::image_file()
+            } else {
+                icons::files()
+            };
+            let remove_btn = button(icons::icon(icons::close(), 11.0, p.text_secondary))
+                .padding([2, 3])
+                .style(theme::ghost_button)
+                .on_press(UiMessage::RemovePendingAttachment(idx));
+
+            container(
+                row![
+                    icons::icon(icon_handle, 14.0, p.accent_primary),
+                    text(att.filename.clone())
+                        .size(12.0)
+                        .font(theme::font_semibold())
+                        .color(p.text_primary)
+                        .shaping(text::Shaping::Advanced),
+                    text(format!("({})", format_file_size(att.size_bytes)))
+                        .size(11.0)
+                        .color(p.text_secondary),
+                    remove_btn,
+                ]
+                .spacing(6.0)
+                .align_y(alignment::Vertical::Center),
+            )
+            .padding([4, 8])
+            .style(theme::subtle_card)
+            .into()
+        })
+        .collect();
+
+    row(chips)
+        .spacing(6.0)
+        .align_y(alignment::Vertical::Center)
+        .wrap()
+        .vertical_spacing(5.0)
+        .into()
+}
+
 /// Compact header strip shown when the composer is expanded, with live line/char stats and Collapse CTA.
-fn render_expanded_header_bar<'a>(
+pub(crate) fn render_expanded_header_bar<'a>(
     p: &ChatworkPalette,
     lang: Language,
     line_count: usize,
@@ -643,7 +677,7 @@ fn format_composer_stats(lang: Language, line_count: usize, char_count: usize) -
 }
 
 /// Custom keyboard bindings for the Chatwork composer `text_editor`.
-fn handle_composer_key_binding(
+pub(crate) fn handle_composer_key_binding(
     key_press: text_editor::KeyPress,
     send_on_enter: bool,
     mention_open: bool,
@@ -722,6 +756,71 @@ fn handle_composer_key_binding(
     text_editor::Binding::from_key_press(key_press)
 }
 
+/// Authentic Chatwork Web Maruni `1px` composer tray top divider (`#EBEFF4` Light / `#153458` Dark).
+pub(crate) fn web_ui_composer_top_rule(theme: &Theme) -> rule::Style {
+    let p = theme::palette_from_theme(theme);
+    rule::Style {
+        color: if p.is_dark {
+            theme::hex(0x153458)
+        } else {
+            theme::hex(0xEBEFF4)
+        },
+        radius: 0.0.into(),
+        fill_mode: rule::FillMode::Full,
+        snap: true,
+    }
+}
+
+/// Authentic Chatwork Web Maruni composer textarea: pure `#FFFFFF` (`#182D46` dark)
+/// surface with crisp `1px` `#A9BACE` (`#36506E` dark) border, `2px` radius, and `#2A477F`/`#78A7FF` focus.
+pub(crate) fn web_ui_composer_editor(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
+    let p = theme::palette_from_theme(theme);
+    let (bg, idle_border, hover_border, focus_border) = if p.is_dark {
+        (
+            theme::hex(0x182D46),
+            theme::hex(0x36506E),
+            theme::hex(0x5A7A99),
+            theme::hex(0x78A7FF),
+        )
+    } else {
+        (
+            theme::hex(0xFFFFFF),
+            theme::hex(0xA9BACE),
+            theme::hex(0x6C85A3),
+            theme::hex(0x2A477F),
+        )
+    };
+    let border_color = match status {
+        text_editor::Status::Focused { .. } => focus_border,
+        text_editor::Status::Hovered => hover_border,
+        _ => idle_border,
+    };
+    text_editor::Style {
+        background: Background::Color(bg),
+        border: Border {
+            color: border_color,
+            width: 1.0,
+            radius: 2.0.into(),
+        },
+        placeholder: p.text_muted,
+        value: p.text_primary,
+        selection: p.accent_soft,
+    }
+}
+
+/// Exact live Maruni composer toolbar utility icon tint (`#2A477F` Light / `#86A9BB` Dark).
+pub(crate) fn composer_toolbar_icon_color(p: &ChatworkPalette, web_ui: bool) -> iced::Color {
+    if web_ui {
+        if p.is_dark {
+            theme::hex(0x86A9BB)
+        } else {
+            theme::hex(0x2A477F)
+        }
+    } else {
+        p.text_secondary
+    }
+}
+
 /// Responsive toolbar above the composer text editor:
 /// - `Wide` (`>= 680px`): wrapped tools (`Length::Fill`) on left + full Expand / Send-on-Enter / Send (`Length::Shrink`) on right.
 /// - `Compact` (`480..680px`): wrapped tools + icon-only Expand + compact `"Enter"` checkbox + tightened Send.
@@ -743,6 +842,9 @@ fn render_same_row_toolbar<'a>(
     let expanded = state.composer.expanded;
     let is_wide = mode == ComposerToolbarMode::Wide;
 
+    let web_ui = theme::is_chatwork_web_ui_mode();
+    let utility_tint = composer_toolbar_icon_color(p, web_ui);
+
     let mut tool_items: Vec<Element<'a, UiMessage>> = Vec::with_capacity(16);
 
     // --- Group 1: Chatwork Native Compose Tools ---
@@ -752,7 +854,7 @@ fn render_same_row_toolbar<'a>(
         if state.composer.show_emoji_picker {
             p.accent_primary
         } else {
-            p.text_secondary
+            utility_tint
         },
     ))
     .padding([5, 6])
@@ -766,12 +868,12 @@ fn render_same_row_toolbar<'a>(
 
     let to_btn = button(
         text("TO")
-            .size(11.5)
+            .size(12.0)
             .font(theme::font_bold())
             .color(if state.composer.show_to_picker {
                 p.accent_primary
             } else {
-                p.text_secondary
+                utility_tint
             }),
     )
     .padding([4, 7])
@@ -779,7 +881,7 @@ fn render_same_row_toolbar<'a>(
     .on_press(UiMessage::ToggleToPicker);
     tool_items.push(styled_tooltip(to_btn, "TO", tooltip::Position::Top));
 
-    let attach_btn = button(icons::icon(icons::attach(), 16.0, p.text_secondary))
+    let attach_btn = button(icons::icon(icons::attach(), 16.0, utility_tint))
         .padding([5, 6])
         .style(theme::toolbar_button(false))
         .on_press(UiMessage::PickFilesToAttach);
@@ -794,7 +896,7 @@ fn render_same_row_toolbar<'a>(
         Language::Ja => "クリップボードの画像を貼り付け",
         Language::En => "Paste image from clipboard",
     };
-    let paste_img_btn = button(icons::icon(icons::image_file(), 16.0, p.text_secondary))
+    let paste_img_btn = button(icons::icon(icons::image_file(), 16.0, utility_tint))
         .padding([5, 6])
         .style(theme::toolbar_button(false))
         .on_press(UiMessage::PasteClipboardImage);
@@ -804,7 +906,7 @@ fn render_same_row_toolbar<'a>(
         tooltip::Position::Top,
     ));
 
-    let live_btn = button(icons::icon(icons::video(), 16.0, p.text_secondary))
+    let live_btn = button(icons::icon(icons::video(), 16.0, utility_tint))
         .padding([5, 6])
         .style(theme::toolbar_button(false))
         .on_press(UiMessage::OpenChatworkLive(room.room_id));
@@ -890,7 +992,7 @@ fn render_same_row_toolbar<'a>(
             if is_active {
                 p.accent_primary
             } else {
-                p.text_secondary
+                utility_tint
             },
         ))
         .padding([5, 6])
@@ -988,7 +1090,7 @@ fn render_same_row_toolbar<'a>(
     let expand_tint = if expanded || is_long_draft {
         p.accent_primary
     } else {
-        p.text_secondary
+        utility_tint
     };
     let expand_btn: Element<'a, UiMessage> = if is_wide {
         let btn = button(
@@ -1383,7 +1485,7 @@ fn render_mention_dropdown<'a>(
 }
 
 /// Chatwork Emoji/Emoticon picker popover with Recent emojis section.
-fn render_emoji_picker<'a>(
+pub(crate) fn render_emoji_picker<'a>(
     state: &'a NativeAppState,
     p: &ChatworkPalette,
     lang: Language,
@@ -1393,7 +1495,7 @@ fn render_emoji_picker<'a>(
     let header = row![
         icons::icon(icons::smile(), 14.0, p.accent_primary),
         text(s.emoji_picker)
-            .size(12.5)
+            .size(13.0)
             .font(theme::font_semibold())
             .color(p.text_primary)
             .shaping(text::Shaping::Advanced),
@@ -1408,7 +1510,7 @@ fn render_emoji_picker<'a>(
 
     let mut body = column![].spacing(8.0).width(Length::Fill);
 
-    // Recent emojis section
+    // Recent emojis section (22px animated Chatwork GIFs with smooth Unicode fallback)
     if !state.config.recent_emojis.is_empty() {
         let recent_btns: Vec<Element<'a, UiMessage>> = state
             .config
@@ -1422,14 +1524,10 @@ fn render_emoji_picker<'a>(
                     .map(|d| (d.emoji, format!("{}  {}", d.label, d.code)))
                     .unwrap_or((code.as_str(), code.clone()));
 
-                let btn = button(
-                    text(emoji.to_string())
-                        .size(17.0)
-                        .shaping(text::Shaping::Advanced),
-                )
-                .padding([4, 6])
-                .style(theme::hover_action_button)
-                .on_press(UiMessage::InsertEmoticon(code.clone()));
+                let btn = button(render_animated_emoticon_icon(state, code, emoji, 22.0))
+                    .padding([4, 5])
+                    .style(theme::hover_action_button)
+                    .on_press(UiMessage::InsertEmoticon(code.clone()));
 
                 styled_tooltip(btn, label, tooltip::Position::Top)
             })
@@ -1452,18 +1550,14 @@ fn render_emoji_picker<'a>(
         body = body.push(rule::horizontal(1).style(theme::subtle_rule));
     }
 
-    // All official Chatwork emoticons
+    // All 50 official Chatwork emoticons (22px animated GIFs with smooth Unicode fallback)
     let all_btns: Vec<Element<'a, UiMessage>> = CHATWORK_EMOTICONS
         .iter()
         .map(|def| {
-            let btn = button(
-                text(def.emoji)
-                    .size(17.0)
-                    .shaping(text::Shaping::Advanced),
-            )
-            .padding([4, 6])
-            .style(theme::hover_action_button)
-            .on_press(UiMessage::InsertEmoticon(def.code.to_string()));
+            let btn = button(render_animated_emoticon_icon(state, def.code, def.emoji, 22.0))
+                .padding([4, 5])
+                .style(theme::hover_action_button)
+                .on_press(UiMessage::InsertEmoticon(def.code.to_string()));
 
             styled_tooltip(
                 btn,
@@ -1509,7 +1603,7 @@ fn render_emoji_picker<'a>(
 }
 
 /// Chatwork `TO` member picker popover (`TO ALL` + room members + already-tagged indicators).
-fn render_to_picker<'a>(
+pub(crate) fn render_to_picker<'a>(
     state: &'a NativeAppState,
     p: &ChatworkPalette,
     lang: Language,
@@ -1708,6 +1802,22 @@ mod tests {
         assert_eq!(composer_toolbar_mode(479.0), ComposerToolbarMode::Stacked);
         assert_eq!(composer_toolbar_mode(400.0), ComposerToolbarMode::Stacked);
         assert_eq!(composer_toolbar_mode(320.0), ComposerToolbarMode::Stacked);
+
+        // Chatwork Web 100% (Maruni) toolbar icon tint vs non-Web fallback
+        let light_p = theme::palette(false);
+        let dark_p = theme::palette(true);
+        assert_eq!(
+            composer_toolbar_icon_color(&light_p, true),
+            theme::hex(0x2A477F)
+        );
+        assert_eq!(
+            composer_toolbar_icon_color(&dark_p, true),
+            theme::hex(0x86A9BB)
+        );
+        assert_eq!(
+            composer_toolbar_icon_color(&light_p, false),
+            light_p.text_secondary
+        );
     }
 
     #[test]

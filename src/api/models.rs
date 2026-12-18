@@ -575,6 +575,24 @@ pub fn sanitize_chatwork_url(base_url: &str, raw: &str) -> String {
 
 // ── Core Domain DTOs ─────────────────────────────────────────────────────────
 
+/// Build a validated Chatwork Web public profile URL (`https://www.chatwork.com/{chatwork_id}`)
+/// from a user's `chatwork_id` (stripping an optional leading `@` and rejecting path traversal,
+/// whitespace, slashes, query/fragment injection, or non-ASCII characters).
+pub fn chatwork_profile_url(chatwork_id: &str) -> Option<String> {
+    let trimmed = chatwork_id.trim();
+    let clean = trimmed.strip_prefix('@').unwrap_or(trimmed).trim();
+    if clean.is_empty()
+        || clean == "."
+        || clean.contains("..")
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return None;
+    }
+    Some(format!("https://www.chatwork.com/{clean}"))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct Account {
     pub account_id: u64,
@@ -596,7 +614,23 @@ pub struct Account {
     #[serde(default)]
     pub mail: String,
     #[serde(default)]
+    pub address: String,
+    #[serde(default)]
+    pub tel_organization: String,
+    #[serde(default)]
+    pub tel_extension: String,
+    #[serde(default)]
+    pub tel_mobile: String,
+    #[serde(default)]
+    pub facebook: String,
+    #[serde(default)]
+    pub twitter: String,
+    #[serde(default)]
+    pub skype: String,
+    #[serde(default)]
     pub avatar_image_url: String,
+    #[serde(default)]
+    pub cover_image_url: String,
     /// Direct chat room ID with this account, if one exists.
     #[serde(default)]
     pub room_id: Option<u64>,
@@ -1488,11 +1522,47 @@ fn merge_account(dst: &mut Account, src: &Account) {
     if dst.chatwork_id.is_empty() && !src.chatwork_id.is_empty() {
         dst.chatwork_id = src.chatwork_id.clone();
     }
+    if dst.organization_id == 0 && src.organization_id > 0 {
+        dst.organization_id = src.organization_id;
+    }
     if dst.organization_name.is_empty() && !src.organization_name.is_empty() {
         dst.organization_name = src.organization_name.clone();
     }
     if dst.department.is_empty() && !src.department.is_empty() {
         dst.department = src.department.clone();
+    }
+    if dst.title.is_empty() && !src.title.is_empty() {
+        dst.title = src.title.clone();
+    }
+    if dst.url.is_empty() && !src.url.is_empty() {
+        dst.url = src.url.clone();
+    }
+    if dst.introduction.is_empty() && !src.introduction.is_empty() {
+        dst.introduction = src.introduction.clone();
+    }
+    if dst.mail.is_empty() && !src.mail.is_empty() {
+        dst.mail = src.mail.clone();
+    }
+    if dst.address.is_empty() && !src.address.is_empty() {
+        dst.address = src.address.clone();
+    }
+    if dst.tel_organization.is_empty() && !src.tel_organization.is_empty() {
+        dst.tel_organization = src.tel_organization.clone();
+    }
+    if dst.tel_extension.is_empty() && !src.tel_extension.is_empty() {
+        dst.tel_extension = src.tel_extension.clone();
+    }
+    if dst.tel_mobile.is_empty() && !src.tel_mobile.is_empty() {
+        dst.tel_mobile = src.tel_mobile.clone();
+    }
+    if dst.facebook.is_empty() && !src.facebook.is_empty() {
+        dst.facebook = src.facebook.clone();
+    }
+    if dst.twitter.is_empty() && !src.twitter.is_empty() {
+        dst.twitter = src.twitter.clone();
+    }
+    if dst.skype.is_empty() && !src.skype.is_empty() {
+        dst.skype = src.skype.clone();
     }
     if !src.avatar_image_url.is_empty()
         && (dst.avatar_image_url.is_empty()
@@ -1501,10 +1571,36 @@ fn merge_account(dst: &mut Account, src: &Account) {
     {
         dst.avatar_image_url = src.avatar_image_url.clone();
     }
+    if dst.cover_image_url.is_empty() && !src.cover_image_url.is_empty() {
+        dst.cover_image_url = src.cover_image_url.clone();
+    }
     if dst.room_id.is_none() && src.room_id.is_some() {
         dst.room_id = src.room_id;
     }
     dst.is_contact |= src.is_contact;
+}
+
+/// Resolve a Chatwork profile cover path (`cv` / `cover_image_url`) to a full HTTPS CDN URL.
+pub fn resolve_chatwork_cover_url(base_url: &str, raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "0" || trimmed.eq_ignore_ascii_case("null") {
+        return String::new();
+    }
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") || trimmed.starts_with("//")
+    {
+        return sanitize_chatwork_url(base_url, trimmed);
+    }
+    if trimmed.starts_with('/') {
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("/cover/") {
+            return format!("https://appdata.chatwork.com{trimmed}");
+        }
+        return sanitize_chatwork_url(base_url, trimmed);
+    }
+    if trimmed.starts_with("cover/") {
+        return format!("https://appdata.chatwork.com/{trimmed}");
+    }
+    format!("https://appdata.chatwork.com/cover/{trimmed}")
 }
 
 pub fn parse_account(
@@ -1575,18 +1671,29 @@ pub fn parse_account(
     let room_id = pick_u64(obj, &["room_id", "rid"]).filter(|&id| id > 0);
     let is_contact = mark_contact || pick_bool(obj, &["is_contact", "contact"]).unwrap_or(false);
 
+    let cover_raw = pick_str(obj, &["cover_image_url", "cv", "cover"]);
+    let cover_image_url = resolve_chatwork_cover_url(base_url, &cover_raw);
+
     Some(Account {
         account_id,
         name,
         chatwork_id,
-        organization_id: pick_u64(obj, &["organization_id", "oid", "org_id"]).unwrap_or(0),
-        organization_name: pick_str(obj, &["organization_name", "onm", "org_name"]),
+        organization_id: pick_u64(obj, &["organization_id", "gid", "oid", "org_id"]).unwrap_or(0),
+        organization_name: pick_str(obj, &["organization_name", "onm", "org_name", "orgname"]),
         department: pick_str(obj, &["department", "dp", "dept"]),
-        title: pick_str(obj, &["title", "tl"]),
+        title: pick_str(obj, &["title", "tt", "tl"]),
         url: pick_str(obj, &["url"]),
         introduction: pick_str(obj, &["introduction", "intro"]),
         mail: pick_str(obj, &["mail", "email"]),
+        address: pick_str(obj, &["address", "ad"]),
+        tel_organization: pick_str(obj, &["tel_organization", "otel"]),
+        tel_extension: pick_str(obj, &["tel_extension", "etel"]),
+        tel_mobile: pick_str(obj, &["tel_mobile", "mtel"]),
+        facebook: pick_str(obj, &["facebook", "fb"]),
+        twitter: pick_str(obj, &["twitter", "tw"]),
+        skype: pick_str(obj, &["skype", "sp"]),
         avatar_image_url,
+        cover_image_url,
         room_id,
         is_bot: pick_bool(obj, &["is_bot", "bot"]).unwrap_or(false),
         is_deleted,
@@ -2095,16 +2202,33 @@ fn parse_room_with_context(
         .or(t_as_num)
         .unwrap_or(0);
 
-    // Sticky / Pinned: NEVER treat `s == 1 && r == 0` (a 1-message unread room) or `s > 1` as pinned!
+    // Sticky / Pinned:
+    // On live Chatwork `room_dat[rid]`, `s` is the sole sticky/pin flag (`1` when pinned,
+    // omitted or `0` otherwise) and `c` is always the room's total message count (`chat_num`).
+    // Keep the legacy heuristic for synthetic `{ "s": 1, "r": 0 }` payloads that omit both `c`
+    // and `message_num` so 1-message unread rooms in legacy fixtures are never mispinned.
     let s_is_sticky = match obj.get("s").map(unwrap_value) {
         Some(Value::Bool(b)) => Some(*b),
         Some(Value::Number(n)) => match n.as_i64() {
             Some(0) => Some(false),
             Some(1) => {
-                // Only treat `s == 1` as sticky when message totals live in another field
-                // (`message_num`, `c > 1`, or `r > 1`) so 1-message rooms are never mispinned.
                 if explicit_msg_num.is_some()
-                    || c_num.is_some_and(|c| c > 1)
+                    || c_num.is_some()
+                    || r_num.is_some_and(|r| r > 1)
+                {
+                    Some(true)
+                } else {
+                    Some(false)
+                }
+            }
+            _ => None,
+        },
+        Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+            "0" | "false" | "no" => Some(false),
+            "true" | "yes" => Some(true),
+            "1" => {
+                if explicit_msg_num.is_some()
+                    || c_num.is_some()
                     || r_num.is_some_and(|r| r > 1)
                 {
                     Some(true)
@@ -2116,6 +2240,8 @@ fn parse_room_with_context(
         },
         _ => None,
     };
+    // NEVER include `"p"` here: in Chatwork's `room_dat[rid]`, `"p"` is `public` (group
+    // invitation link enabled, 0|1), NOT pinned/sticky!
     let sticky = pinned_rooms.contains(&room_id)
         || pick_strict_flag(
             obj,
@@ -2126,7 +2252,6 @@ fn parse_room_with_context(
                 "st",
                 "pin_flg",
                 "sticky_flg",
-                "p",
                 "fav",
                 "favorite",
             ],
@@ -2134,14 +2259,15 @@ fn parse_room_with_context(
         .or(s_is_sticky)
         .unwrap_or(false);
 
-    // Distinguish Unix timestamps (seconds / ms) vs 14+ digit Chatwork chat IDs in `lt`/`ln`.
+    // Distinguish Unix timestamps (seconds / ms) vs 14+ digit Chatwork chat IDs in `lt`.
+    // Note: `ln` in Chatwork `room_dat[rid]` is `link_name` (invitation link slug), not a timestamp.
     let mut last_message_id = pick_str(obj, &["last_message_id", "last_chat_id", "latest_chat_id"]);
-    let raw_lt = pick_i64(obj, &["last_update_time", "updated_at", "lt", "ln"]).unwrap_or(0);
+    let raw_lt = pick_i64(obj, &["last_update_time", "updated_at", "lt"]).unwrap_or(0);
     let last_update_time = if raw_lt >= 10_000_000_000_000 {
         if last_message_id.is_empty() {
             last_message_id = raw_lt.to_string();
         }
-        pick_i64(obj, &["last_update_time", "updated_at", "ln"])
+        pick_i64(obj, &["last_update_time", "updated_at"])
             .filter(|&ts| ts > 0 && ts < 10_000_000_000_000)
             .map(|ts| if ts >= 1_000_000_000_000 { ts / 1000 } else { ts })
             .unwrap_or(0)
@@ -2237,15 +2363,16 @@ fn normalize_invite_link_url_and_code(raw: &str, base_url: &str) -> (String, Str
     (format!("{origin}/g/{slug}"), slug.to_string())
 }
 
-/// Extract Chatwork room invitation-link settings (`link`, `link_code`, `public`,
-/// `public_description`, `join_need_accept`, plus legacy `invite_link_url`/`ln_url`/`ln_on`)
-/// from a room object, normalizing bare slugs to `https://.../g/{code}`.
+/// Extract Chatwork room invitation-link settings (`link`, `link_code`, `link_name`/`ln`,
+/// `public`/`p`, `public_description`/`pd`, `join_need_accept`/`ja`, plus legacy
+/// `invite_link_url`/`ln_url`/`ln_on`) from a room object, normalizing bare slugs to
+/// `https://.../g/{code}`.
 pub fn extract_room_invite_link(
     obj: &serde_json::Map<String, Value>,
     base_url: &str,
 ) -> InviteLinkInfo {
     let explicit_url = pick_str(obj, &["invite_link_url", "ln_url", "url"]);
-    let explicit_code = pick_str(obj, &["link_code", "code"]);
+    let explicit_code = pick_str(obj, &["link_code", "link_name", "ln", "code"]);
     let raw_link_slug_or_url = obj
         .get("link")
         .filter(|v| value_to_strict_flag(v).is_none())
@@ -2278,18 +2405,19 @@ pub fn extract_room_invite_link(
         inferred_code
     };
 
-    let enabled = pick_strict_flag(obj, &["invite_link_enabled", "ln_on", "public"])
+    let enabled = pick_strict_flag(obj, &["invite_link_enabled", "ln_on", "public", "p"])
         .or_else(|| obj.get("link").and_then(value_to_strict_flag))
         .unwrap_or(!url.is_empty());
 
     let need_acceptance =
-        pick_strict_flag(obj, &["join_need_accept", "need_acceptance", "need_accept"])
+        pick_strict_flag(obj, &["join_need_accept", "ja", "need_acceptance", "need_accept"])
             .unwrap_or(false);
 
     let description = pick_str(
         obj,
         &[
             "public_description",
+            "pd",
             "link_description",
             "invite_description",
         ],
@@ -5746,5 +5874,219 @@ mod tests {
         assert!(r300.added);
         assert!(!r300.removed);
         assert!(r300.meta_or_pin_changed);
+    }
+
+    #[test]
+    fn chatwork_profile_url_validates_id_and_blocks_injection() {
+        assert_eq!(
+            chatwork_profile_url("alice_dev").as_deref(),
+            Some("https://www.chatwork.com/alice_dev")
+        );
+        assert_eq!(
+            chatwork_profile_url("  @john.doe-42  ").as_deref(),
+            Some("https://www.chatwork.com/john.doe-42")
+        );
+        for invalid in [
+            "",
+            "   ",
+            "@",
+            ".",
+            "..",
+            "../admin",
+            "alice..bob",
+            "alice/profile",
+            "alice\\profile",
+            "alice?x=1",
+            "alice#frag",
+            "alice bob",
+            "https://evil.test/x",
+            "nguyễn",
+        ] {
+            assert_eq!(
+                chatwork_profile_url(invalid),
+                None,
+                "expected None for invalid chatwork_id {invalid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn public_invite_link_flag_p_does_not_auto_pin_groups_and_s_pin_works_on_empty_or_private_rooms() {
+        let payload = json!({
+            "status": { "success": true },
+            "result": {
+                "myid": 100001,
+                "room_dat": {
+                    // Live Chatwork group with public invite link enabled (`p: 1`, `ln: "team-slug"`), NOT pinned (`s` omitted)
+                    "7101": {
+                        "tp": 1,
+                        "n": "Engineering Group",
+                        "c": 120,
+                        "r": 120,
+                        "f": 4,
+                        "t": 2,
+                        "lt": 1700002000,
+                        "mid": 100001,
+                        "mute": 0,
+                        "m": { "100001": 1, "100002": 2 },
+                        "p": 1,
+                        "ln": "team-slug",
+                        "ja": 1
+                    },
+                    // Pinned private group (`p: 0`, `s: 1`, `c: 50`) — `p: 0` MUST NOT suppress `s: 1`!
+                    "7102": {
+                        "tp": 1,
+                        "n": "Private Pinned Group",
+                        "c": 50,
+                        "r": 48,
+                        "f": 0,
+                        "t": 0,
+                        "lt": 1700001900,
+                        "mid": 100001,
+                        "mute": 0,
+                        "m": { "100001": 1, "100002": 2 },
+                        "p": 0,
+                        "s": 1
+                    },
+                    // Newly created pinned empty room (`c: 0`, `r: 0`, `s: 1`) MUST be sticky!
+                    "7103": {
+                        "tp": 1,
+                        "n": "Fresh Pinned Room",
+                        "c": 0,
+                        "r": 0,
+                        "f": 0,
+                        "t": 0,
+                        "lt": 1700001800,
+                        "mid": 100001,
+                        "mute": 0,
+                        "m": { "100001": 1 },
+                        "p": 1,
+                        "ln": "9876543210",
+                        "s": "1"
+                    },
+                    // Legacy synthetic 1-message unread room (`s: 1`, `r: 0`, NO `c`) MUST stay unpinned!
+                    "7104": {
+                        "n": "Legacy One Msg Unread",
+                        "s": 1,
+                        "r": 0,
+                        "lt": 1700001700
+                    }
+                }
+            }
+        });
+
+        let init = parse_init_load(&payload, 100001, "https://www.chatwork.com");
+
+        let r7101 = init.rooms.iter().find(|r| r.room_id == 7101).unwrap();
+        assert!(!r7101.sticky, "p: 1 (public invite link) must NEVER auto-pin group");
+        assert!(r7101.invite_link_enabled);
+        assert_eq!(
+            r7101.invite_link_url.as_deref(),
+            Some("https://www.chatwork.com/g/team-slug")
+        );
+
+        let r7102 = init.rooms.iter().find(|r| r.room_id == 7102).unwrap();
+        assert!(r7102.sticky, "p: 0 must NOT block real s: 1 sticky pin");
+        assert!(!r7102.invite_link_enabled);
+        assert_eq!(r7102.unread_num, 2);
+
+        let r7103 = init.rooms.iter().find(|r| r.room_id == 7103).unwrap();
+        assert!(r7103.sticky, "newly created empty room with c: 0, r: 0, s: \"1\" must stay pinned");
+        assert_eq!(r7103.last_update_time, 1700001800, "numeric ln slug must not override lt");
+        assert_eq!(
+            r7103.invite_link_url.as_deref(),
+            Some("https://www.chatwork.com/g/9876543210")
+        );
+
+        let r7104 = init.rooms.iter().find(|r| r.room_id == 7104).unwrap();
+        assert!(!r7104.sticky, "legacy synthetic s: 1, r: 0 without c must remain unpinned");
+        assert_eq!(r7104.unread_num, 1);
+    }
+
+    #[test]
+    fn parse_account_extracts_all_detail_profile_and_cover_fields() {
+        let compact = json!({
+            "aid": 99001,
+            "gid": 4200,
+            "name": "Minh Tran",
+            "cwid": "minh_thk",
+            "onm": "THK Holdings",
+            "dp": "Core Platform",
+            "tt": "Staff Engineer",
+            "ad": "Hanoi, Vietnam",
+            "url": "https://thk.example.com",
+            "mail": "minh@example.com",
+            "otel": "+84-24-1111-2222",
+            "etel": "1042",
+            "mtel": "+84-90-333-4444",
+            "intro": "Building native Rust apps",
+            "fb": "minhtran.dev",
+            "tw": "minh_rs",
+            "sp": "minh.skype",
+            "av": "99001.rsz.png",
+            "cv": "99001_cover.jpg",
+            "is_deleted": false
+        });
+        let acc = parse_account(&compact, None, "https://www.chatwork.com", false)
+            .expect("compact detail profile should parse");
+        assert_eq!(acc.account_id, 99001);
+        assert_eq!(acc.organization_id, 4200);
+        assert_eq!(acc.name, "Minh Tran");
+        assert_eq!(acc.chatwork_id, "minh_thk");
+        assert_eq!(acc.organization_name, "THK Holdings");
+        assert_eq!(acc.department, "Core Platform");
+        assert_eq!(acc.title, "Staff Engineer");
+        assert_eq!(acc.address, "Hanoi, Vietnam");
+        assert_eq!(acc.url, "https://thk.example.com");
+        assert_eq!(acc.mail, "minh@example.com");
+        assert_eq!(acc.tel_organization, "+84-24-1111-2222");
+        assert_eq!(acc.tel_extension, "1042");
+        assert_eq!(acc.tel_mobile, "+84-90-333-4444");
+        assert_eq!(acc.introduction, "Building native Rust apps");
+        assert_eq!(acc.facebook, "minhtran.dev");
+        assert_eq!(acc.twitter, "minh_rs");
+        assert_eq!(acc.skype, "minh.skype");
+        assert_eq!(
+            acc.avatar_image_url,
+            "https://appdata.chatwork.com/avatar/99001.rsz.png"
+        );
+        assert_eq!(
+            acc.cover_image_url,
+            "https://appdata.chatwork.com/cover/99001_cover.jpg"
+        );
+
+        // Verbose `send_profile_setting.php` result keys
+        let verbose = json!({
+            "name": "Minh Tran Updated",
+            "orgname": "THK Labs",
+            "department": "Desktop",
+            "title": "Principal Engineer",
+            "address": "Tokyo",
+            "url": "https://example.org",
+            "email": "minh2@example.org",
+            "tel_organization": "03-0000-1111",
+            "tel_extension": "200",
+            "tel_mobile": "090-1111-2222",
+            "introduction": "Hello!",
+            "facebook": "fb2",
+            "twitter": "tw2",
+            "skype": "sp2"
+        });
+        let acc2 = parse_account(&verbose, Some(99001), "https://www.chatwork.com", false)
+            .expect("verbose profile response should parse");
+        assert_eq!(acc2.name, "Minh Tran Updated");
+        assert_eq!(acc2.organization_name, "THK Labs");
+        assert_eq!(acc2.department, "Desktop");
+        assert_eq!(acc2.title, "Principal Engineer");
+        assert_eq!(acc2.address, "Tokyo");
+        assert_eq!(acc2.mail, "minh2@example.org");
+        assert_eq!(acc2.tel_organization, "03-0000-1111");
+        assert_eq!(acc2.tel_extension, "200");
+        assert_eq!(acc2.tel_mobile, "090-1111-2222");
+        assert_eq!(acc2.introduction, "Hello!");
+        assert_eq!(acc2.facebook, "fb2");
+        assert_eq!(acc2.twitter, "tw2");
+        assert_eq!(acc2.skype, "sp2");
+        assert_eq!(resolve_chatwork_cover_url("https://www.chatwork.com", "0"), "");
     }
 }

@@ -445,7 +445,7 @@ impl ChatworkClient {
             .to_string();
         let message_text = message.unwrap_or("").to_string();
 
-        // Probe #0: 3-step S3 SigV4 upload flow verified against live Chatwork Web `index.js`.
+        // Probe #0: 3-step S3 SigV4 upload flow verified 1:1 against live Chatwork Web `index.js`.
         match self
             .upload_file_via_s3_sigv4(room_id, clean_name, &bytes, &message_text)
             .await
@@ -457,13 +457,9 @@ impl ChatworkClient {
                     room_id
                 );
             }
-            Err(err @ ApiError::SessionExpired(_)) => return Err(err),
-            Err(err @ ApiError::RateLimited { .. }) => return Err(err),
             Err(err) => {
-                warn!(
-                    "S3 SigV4 upload failed for room {} ({}); falling back to legacy upload_file.php",
-                    room_id, err
-                );
+                warn!("S3 SigV4 upload failed for room {}: {}", room_id, err);
+                return Err(err);
             }
         }
 
@@ -516,18 +512,28 @@ impl ChatworkClient {
         let filesize = bytes.len() as u64;
         let step1_query = [("room_id", room_id.to_string())];
         let step1_pdata = build_s3_upload_info_pdata(clean_name, filesize, message_text);
+        const CW_UPLOAD_HEADERS: &[(&str, &str)] = &[("x-cw-task-edit-multi-enabled", "true")];
 
         let step1_json = match self
-            .post_gateway("get_upload_file_info_sig_v4.php", &step1_query, step1_pdata)
+            .post_gateway_with_headers(
+                "get_upload_file_info_sig_v4.php",
+                &step1_query,
+                step1_pdata,
+                CW_UPLOAD_HEADERS,
+            )
             .await
         {
             Ok(v) => v,
-            Err(err) if is_gateway_fallback_err(&err) => return Ok(None),
+            Err(ApiError::HttpStatus {
+                status: 404 | 405, ..
+            }) => return Ok(None),
             Err(err) => return Err(err),
         };
 
         let Some(info) = parse_s3_upload_info(&step1_json, clean_name) else {
-            return Ok(None);
+            return Err(ApiError::Parse(
+                "get_upload_file_info_sig_v4.php returned no valid S3 upload_info entry".into(),
+            ));
         };
         if !is_trusted_s3_upload_url(&info.upload_url) {
             return Err(ApiError::InvalidInput(format!(
@@ -536,16 +542,18 @@ impl ChatworkClient {
             )));
         }
 
-        // Step 2: Multipart POST directly to S3 with SigV4 fields (NO Chatwork session cookies).
-        let mut form = reqwest::multipart::Form::new();
+        // Step 2: Multipart POST directly to S3 with exact SigV4 fields (NO Chatwork cookies,
+        // NO extra non-policy fields — AWS S3 rejects any extra field with HTTP 403).
+        let mut form = reqwest::multipart::Form::new().percent_encode_noop();
         for (k, v) in &info.form_fields {
             form = form.text(k.clone(), v.clone());
         }
+        let safe_part_name = clean_name.replace(['"', '\\', '\r', '\n'], "_");
         let file_part = reqwest::multipart::Part::bytes(bytes.to_vec())
-            .file_name(clean_name.to_string())
+            .file_name(safe_part_name.clone())
             .mime_str("application/octet-stream")
             .unwrap_or_else(|_| {
-                reqwest::multipart::Part::bytes(bytes.to_vec()).file_name(clean_name.to_string())
+                reqwest::multipart::Part::bytes(bytes.to_vec()).file_name(safe_part_name)
             });
         // AWS S3 POST policy requires `file` to be the final multipart field.
         form = form.part("file", file_part);
@@ -576,7 +584,7 @@ impl ChatworkClient {
                 .await
                 .unwrap_or_default()
                 .chars()
-                .take(240)
+                .take(300)
                 .collect();
             return Err(ApiError::HttpStatus {
                 status: s3_status.as_u16(),
@@ -584,38 +592,53 @@ impl ChatworkClient {
             });
         }
 
-        // Step 3: Finalize upload via Chatwork gateway callback endpoint.
+        // Step 3: Finalize upload via Chatwork gateway callback endpoint (matches `Vce.redirect`
+        // in live Chatwork Web `index.js`: extracts `cmd` & `with_message`, strips `cmd`/`with_message`/`_t`,
+        // sets `filename`, and posts `{ "with_message": ... }` in `pdata`).
         let redirect_source = info
             .redirect_url
             .as_deref()
             .or(redirect_location.as_deref())
             .unwrap_or("");
-        let (finalize_endpoint, mut finalize_query) =
-            parse_s3_finalize_target(redirect_source, room_id, clean_name);
-        if !finalize_query.iter().any(|(k, _)| k == "filename") {
-            finalize_query.push(("filename".to_string(), clean_name.to_string()));
-        }
-        let finalize_query_refs: Vec<(&str, String)> = finalize_query
+        let finalize = parse_s3_finalize_target(redirect_source, room_id, clean_name);
+        let finalize_query_refs: Vec<(&str, String)> = finalize
+            .query
             .iter()
             .map(|(k, v)| (k.as_str(), v.clone()))
             .collect();
+        let finalize_with_message = finalize
+            .with_message
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(message_text);
 
         let finalize_json = self
-            .post_gateway(
-                &finalize_endpoint,
+            .post_gateway_with_headers(
+                &finalize.endpoint,
                 &finalize_query_refs,
-                json!({ "with_message": message_text }),
+                json!({ "with_message": finalize_with_message }),
+                CW_UPLOAD_HEADERS,
             )
             .await?;
 
-        Ok(Some(parse_uploaded_file(
+        let mut att = parse_uploaded_file(
             &finalize_json,
             room_id,
             self.my_id(),
             clean_name,
             filesize,
             self.base_url(),
-        )))
+        );
+        if att.file_id == 0 {
+            if let Some(fid) = finalize.file_id.filter(|&id| id > 0) {
+                att.file_id = fid;
+                if att.download_url.is_empty() {
+                    att.download_url = build_download_url(self.base_url(), fid);
+                }
+            }
+        }
+
+        Ok(Some(att))
     }
 
     /// Delete an uploaded file by `file_id`.
@@ -687,6 +710,14 @@ fn is_trusted_s3_upload_url(raw: &str) -> bool {
         || host.ends_with(".kcw.kddi.ne.jp")
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct S3FinalizeTarget {
+    endpoint: String,
+    query: Vec<(String, String)>,
+    with_message: Option<String>,
+    file_id: Option<u64>,
+}
+
 fn parse_s3_upload_info(raw: &Value, filename: &str) -> Option<S3UploadInfo> {
     let result = raw.get("result").unwrap_or(raw);
     let entry = result
@@ -709,9 +740,27 @@ fn parse_s3_upload_info(raw: &Value, filename: &str) -> Option<S3UploadInfo> {
         .and_then(Value::as_object)
         .unwrap_or(obj);
 
-    let key = pick_str(fields_obj, &["key"]);
+    // Live Chatwork `get_upload_file_info_sig_v4.php` returns `key: 0` (the batch list index)
+    // and `uri: "<s3-object-key>"` (`o.append("key", e.uri)` in Chatwork Web `index.js`).
+    // Always prefer `uri` over `key`, and never accept a bare integer batch index as the S3 key.
+    let key = {
+        let uri = pick_str(fields_obj, &["uri", "s3_key", "object_key"]);
+        if !uri.is_empty() {
+            uri
+        } else {
+            let fallback_key = pick_str(fields_obj, &["key"]);
+            if fallback_key.chars().all(|c| c.is_ascii_digit()) {
+                String::new()
+            } else {
+                fallback_key
+            }
+        }
+    };
     let policy = pick_str(fields_obj, &["policy"]);
-    let signature = pick_str(fields_obj, &["x-amz-signature", "X-Amz-Signature", "signature"]);
+    let signature = pick_str(
+        fields_obj,
+        &["x-amz-signature", "X-Amz-Signature", "signature"],
+    );
     if key.is_empty() || policy.is_empty() || signature.is_empty() {
         return None;
     }
@@ -756,6 +805,10 @@ fn parse_s3_upload_info(raw: &Value, filename: &str) -> Option<S3UploadInfo> {
         }
     };
 
+    // Exact field names and order matching live Chatwork Web `index.js`:
+    // `key`, `acl`, `policy`, `x-amz-algorithm`, `x-amz-date`, `x-amz-credential`,
+    // `x-amz-signature`, `Content-Type`, `Content-Disposition`,
+    // `x-amz-server-side-encryption`, optional `x-amz-security-token`.
     push_field("key", key);
     let acl = pick_str(fields_obj, &["acl"]);
     if !acl.is_empty() {
@@ -763,15 +816,21 @@ fn parse_s3_upload_info(raw: &Value, filename: &str) -> Option<S3UploadInfo> {
     }
     push_field("policy", policy);
 
-    let algo = pick_str(fields_obj, &["x-amz-algorithm", "X-Amz-Algorithm"]);
+    let algo = pick_str(
+        fields_obj,
+        &["x-amz-algorithm", "X-Amz-Algorithm", "algorithm"],
+    );
     if !algo.is_empty() {
         push_field("x-amz-algorithm", algo);
     }
-    let amz_date = pick_str(fields_obj, &["x-amz-date", "X-Amz-Date"]);
+    let amz_date = pick_str(fields_obj, &["x-amz-date", "X-Amz-Date", "date"]);
     if !amz_date.is_empty() {
         push_field("x-amz-date", amz_date);
     }
-    let credential = pick_str(fields_obj, &["x-amz-credential", "X-Amz-Credential"]);
+    let credential = pick_str(
+        fields_obj,
+        &["x-amz-credential", "X-Amz-Credential", "credential"],
+    );
     if !credential.is_empty() {
         push_field("x-amz-credential", credential);
     }
@@ -788,7 +847,10 @@ fn parse_s3_upload_info(raw: &Value, filename: &str) -> Option<S3UploadInfo> {
     push_field("Content-Type", content_type);
 
     let content_disp = {
-        let cd = pick_str(fields_obj, &["Content-Disposition", "content-disposition"]);
+        let cd = pick_str(
+            fields_obj,
+            &["Content-Disposition", "content-disposition", "disposition"],
+        );
         if cd.is_empty() {
             let safe_fn = filename.replace(['"', '\\', '\r', '\n'], "_");
             format!("attachment; filename=\"{safe_fn}\"")
@@ -814,31 +876,29 @@ fn parse_s3_upload_info(raw: &Value, filename: &str) -> Option<S3UploadInfo> {
     };
     push_field("x-amz-server-side-encryption", sse);
 
-    let sec_token = pick_str(fields_obj, &["x-amz-security-token", "X-Amz-Security-Token"]);
+    let sec_token = pick_str(
+        fields_obj,
+        &[
+            "x-amz-security-token",
+            "X-Amz-Security-Token",
+            "auth_token",
+            "security_token",
+        ],
+    );
     if !sec_token.is_empty() {
         push_field("x-amz-security-token", sec_token);
     }
 
-    // Preserve any additional scalar S3 policy fields (e.g. `success_action_status`, `x-amz-meta-*`).
+    // ONLY forward explicitly allowlisted AWS S3 POST policy fields — NEVER forward raw
+    // Chatwork response metadata (`uri`, `algorithm`, `date`, `credential`, `disposition`,
+    // `auth_token`, `key` index, `redirect`, etc.) or AWS S3 rejects the POST with 403!
     for (k, v) in fields_obj {
         let kl = k.to_ascii_lowercase();
-        if matches!(
+        let is_s3_extra = matches!(
             kl.as_str(),
-            "upload_url"
-                | "url"
-                | "action"
-                | "endpoint"
-                | "redirect"
-                | "redirect_url"
-                | "finalize_url"
-                | "callback_url"
-                | "complete_url"
-                | "file"
-                | "form"
-                | "fields"
-                | "params"
-                | "s3_params"
-        ) {
+            "success_action_status" | "success_action_redirect" | "cache-control" | "expires"
+        ) || kl.starts_with("x-amz-meta-");
+        if !is_s3_extra {
             continue;
         }
         let val = value_to_string(v);
@@ -865,14 +925,18 @@ fn parse_s3_finalize_target(
     redirect_url: &str,
     room_id: u64,
     filename: &str,
-) -> (String, Vec<(String, String)>) {
+) -> S3FinalizeTarget {
     let trimmed = redirect_url.trim();
+    // Matches `pc(e)` in live Chatwork Web `index.js`: supports full URLs, `/gateway.php?...`,
+    // `?cmd=...`, AND bare query strings `cmd=upload_file_done&file_id=...` without leading `?`.
     let parsed_url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         url::Url::parse(trimmed).ok()
     } else if trimmed.starts_with('/') {
         url::Url::parse(&format!("https://www.chatwork.com{trimmed}")).ok()
     } else if trimmed.starts_with('?') {
         url::Url::parse(&format!("https://www.chatwork.com/gateway.php{trimmed}")).ok()
+    } else if !trimmed.is_empty() && !trimmed.contains('?') && trimmed.contains('=') {
+        url::Url::parse(&format!("https://www.chatwork.com/gateway.php?{trimmed}")).ok()
     } else if !trimmed.is_empty() {
         url::Url::parse(&format!("https://www.chatwork.com/{trimmed}")).ok()
     } else {
@@ -881,6 +945,8 @@ fn parse_s3_finalize_target(
 
     let mut endpoint = "upload_file_complete.php".to_string();
     let mut query: Vec<(String, String)> = Vec::new();
+    let mut with_message: Option<String> = None;
+    let mut file_id: Option<u64> = None;
 
     if let Some(u) = parsed_url {
         let mut cmd_name: Option<String> = None;
@@ -891,8 +957,22 @@ fn parse_s3_finalize_target(
                 cmd_name = Some(vs);
                 continue;
             }
+            if ks == "with_message" {
+                with_message = Some(vs);
+                continue;
+            }
+            if ks == "filename" {
+                continue;
+            }
             if matches!(ks.as_str(), "myid" | "_v" | "_av" | "ln" | "_t") {
                 continue;
+            }
+            if ks == "file_id" {
+                if let Ok(fid) = vs.parse::<u64>() {
+                    if fid > 0 {
+                        file_id = Some(fid);
+                    }
+                }
             }
             query.push((ks, vs));
         }
@@ -914,11 +994,14 @@ fn parse_s3_finalize_target(
     if !query.iter().any(|(k, _)| k == "room_id") {
         query.push(("room_id".to_string(), room_id.to_string()));
     }
-    if !query.iter().any(|(k, _)| k == "filename") {
-        query.push(("filename".to_string(), filename.to_string()));
-    }
+    query.push(("filename".to_string(), filename.to_string()));
 
-    (endpoint, query)
+    S3FinalizeTarget {
+        endpoint,
+        query,
+        with_message,
+        file_id,
+    }
 }
 
 fn temp_part_path(dest: &Path) -> std::path::PathBuf {
@@ -1141,35 +1224,146 @@ mod tests {
             .iter()
             .any(|(k, v)| k == "x-amz-security-token" && v == "sec-tok"));
 
-        let (endpoint, query) = parse_s3_finalize_target(
+        let finalize = parse_s3_finalize_target(
             parsed.redirect_url.as_deref().unwrap(),
             5001,
             "spec.pdf",
         );
-        assert_eq!(endpoint, "upload_file_done.php");
-        assert!(query.iter().any(|(k, v)| k == "room_id" && v == "5001"));
-        assert!(query.iter().any(|(k, v)| k == "file_key" && v == "abc"));
-        assert!(query.iter().any(|(k, v)| k == "filename" && v == "spec.pdf"));
-        assert!(!query.iter().any(|(k, _)| k == "myid" || k == "cmd"));
+        assert_eq!(finalize.endpoint, "upload_file_done.php");
+        assert!(finalize.query.iter().any(|(k, v)| k == "room_id" && v == "5001"));
+        assert!(finalize.query.iter().any(|(k, v)| k == "file_key" && v == "abc"));
+        assert!(finalize.query.iter().any(|(k, v)| k == "filename" && v == "spec.pdf"));
+        assert!(!finalize.query.iter().any(|(k, _)| k == "myid" || k == "cmd"));
 
         // Path-traversal / non-ASCII-identifier cmd or path segments must fall back safely.
-        let (trav_cmd_ep, _) = parse_s3_finalize_target(
+        let trav_cmd = parse_s3_finalize_target(
             "/gateway.php?cmd=../admin/evil&room_id=5001",
             5001,
             "spec.pdf",
         );
-        assert_eq!(trav_cmd_ep, "upload_file_complete.php");
-        let (trav_seg_ep, _) =
+        assert_eq!(trav_cmd.endpoint, "upload_file_complete.php");
+        let trav_seg =
             parse_s3_finalize_target("/gateway/foo..bar.php?room_id=5001", 5001, "spec.pdf");
-        assert_eq!(trav_seg_ep, "upload_file_complete.php");
-        let (good_seg_ep, _) = parse_s3_finalize_target(
+        assert_eq!(trav_seg.endpoint, "upload_file_complete.php");
+        let good_seg = parse_s3_finalize_target(
             "https://www.chatwork.com/gateway/upload_file_done-v2.php?room_id=5001",
             5001,
             "spec.pdf",
         );
-        assert_eq!(good_seg_ep, "upload_file_done-v2.php");
+        assert_eq!(good_seg.endpoint, "upload_file_done-v2.php");
 
         assert_eq!(build_delete_file_pdata(777), json!({ "f": [777] }));
+    }
+
+    #[test]
+    fn s3_sigv4_matches_exact_live_chatwork_web_short_keys_and_bare_redirect() {
+        // Exact live Chatwork Web `get_upload_file_info_sig_v4.php` response shape from `index.js`:
+        // `key` is batch index `0`, S3 object key is `uri`, and SigV4 fields use short names
+        // (`algorithm`, `date`, `credential`, `signature`, `disposition`, `auth_token`).
+        let live_resp = json!({
+            "status": { "success": true },
+            "result": {
+                "upload_info": [{
+                    "key": 0,
+                    "uri": "2026/12/room5001/99887766_obj",
+                    "acl": "private",
+                    "policy": "eyJleHBpcmF0aW9uIjoiMjAyNi0xMi0xOFQxMjowMDowMFoifQ==",
+                    "algorithm": "AWS4-HMAC-SHA256",
+                    "date": "20261218T080000Z",
+                    "credential": "ASIAEXAMPLE/20261218/ap-northeast-1/s3/aws4_request",
+                    "signature": "0123456789abcdef",
+                    "disposition": "attachment; filename*=UTF-8''bao%20cao.pdf",
+                    "auth_token": "IQoJb3JpZ2luX2VjE...",
+                    "redirect": "cmd=complete_upload_file&room_id=5001&file_id=99887766&with_message=Please%20review&_t=stale"
+                }]
+            }
+        });
+
+        let parsed = parse_s3_upload_info(&live_resp, "bao cao.pdf").unwrap();
+        assert_eq!(parsed.upload_url, DEFAULT_S3_UPLOAD_URL);
+
+        // Verify EXACT 11 S3 multipart fields in live Chatwork Web order, with ZERO bogus raw keys!
+        let field_names: Vec<&str> = parsed.form_fields.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(
+            field_names,
+            vec![
+                "key",
+                "acl",
+                "policy",
+                "x-amz-algorithm",
+                "x-amz-date",
+                "x-amz-credential",
+                "x-amz-signature",
+                "Content-Type",
+                "Content-Disposition",
+                "x-amz-server-side-encryption",
+                "x-amz-security-token",
+            ]
+        );
+        assert_eq!(
+            parsed.form_fields[0],
+            ("key".into(), "2026/12/room5001/99887766_obj".into())
+        );
+        assert_eq!(
+            parsed.form_fields[3],
+            ("x-amz-algorithm".into(), "AWS4-HMAC-SHA256".into())
+        );
+        assert_eq!(
+            parsed.form_fields[4],
+            ("x-amz-date".into(), "20261218T080000Z".into())
+        );
+        assert_eq!(
+            parsed.form_fields[5],
+            (
+                "x-amz-credential".into(),
+                "ASIAEXAMPLE/20261218/ap-northeast-1/s3/aws4_request".into()
+            )
+        );
+        assert_eq!(
+            parsed.form_fields[6],
+            ("x-amz-signature".into(), "0123456789abcdef".into())
+        );
+        assert_eq!(
+            parsed.form_fields[8],
+            (
+                "Content-Disposition".into(),
+                "attachment; filename*=UTF-8''bao%20cao.pdf".into()
+            )
+        );
+        assert_eq!(
+            parsed.form_fields[10],
+            ("x-amz-security-token".into(), "IQoJb3JpZ2luX2VjE...".into())
+        );
+
+        // Bare batch index `key: 0` WITHOUT `uri` MUST return None (never upload to key "0").
+        let bad_resp = json!({
+            "result": {
+                "upload_info": [{
+                    "key": 0,
+                    "policy": "abc",
+                    "signature": "def"
+                }]
+            }
+        });
+        assert!(parse_s3_upload_info(&bad_resp, "bad.txt").is_none());
+
+        // Verify bare-query redirect string (no leading `?` or `/`) parses `cmd`, `file_id`,
+        // extracts `with_message` for `pdata`, and strips `cmd`/`with_message`/`_t` from query!
+        let finalize = parse_s3_finalize_target(
+            parsed.redirect_url.as_deref().unwrap(),
+            5001,
+            "bao cao.pdf",
+        );
+        assert_eq!(finalize.endpoint, "complete_upload_file.php");
+        assert_eq!(finalize.file_id, Some(99887766));
+        assert_eq!(finalize.with_message.as_deref(), Some("Please review"));
+        assert!(finalize.query.iter().any(|(k, v)| k == "room_id" && v == "5001"));
+        assert!(finalize.query.iter().any(|(k, v)| k == "file_id" && v == "99887766"));
+        assert!(finalize.query.iter().any(|(k, v)| k == "filename" && v == "bao cao.pdf"));
+        assert!(!finalize
+            .query
+            .iter()
+            .any(|(k, _)| matches!(k.as_str(), "cmd" | "with_message" | "_t")));
     }
 
     #[test]

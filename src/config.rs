@@ -346,9 +346,11 @@ fn default_chatwork_host() -> String {
 
 pub const DEFAULT_FONT_PRESET: &str = "cascadia-mono";
 
-/// Normalize a UI/coding font preset identifier into one of the 4 supported presets.
+/// Normalize a UI/coding font preset identifier into one of the 5 supported presets.
 pub fn normalize_font_preset(preset: &str) -> &'static str {
     match preset.trim().to_ascii_lowercase().as_str() {
+        "chatwork-web" | "chatwork" | "web" | "chatwork web" | "segoe-ui" | "segoe ui"
+        | "segoeui" => "chatwork-web",
         "cascadia-code" | "cascadia code" | "cascadiacode" => "cascadia-code",
         "consolas" => "consolas",
         "system" | "sans" | "default" => "system",
@@ -1237,6 +1239,9 @@ mod tests {
 
     #[test]
     fn font_preset_normalizes_cleanly() {
+        assert_eq!(normalize_font_preset("chatwork-web"), "chatwork-web");
+        assert_eq!(normalize_font_preset("Segoe UI"), "chatwork-web");
+        assert_eq!(normalize_font_preset("web"), "chatwork-web");
         assert_eq!(normalize_font_preset("cascadia-mono"), "cascadia-mono");
         assert_eq!(normalize_font_preset("Cascadia Code"), "cascadia-code");
         assert_eq!(normalize_font_preset("CONSOLAS"), "consolas");

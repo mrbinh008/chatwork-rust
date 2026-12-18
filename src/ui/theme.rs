@@ -4,7 +4,7 @@
 //! matching 100% Web Chatwork (Light & Dark mode) plus THK Toolkit accents.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{OnceLock, RwLock};
 
 use iced::border::{self, Border, Radius};
@@ -17,8 +17,9 @@ use iced::{font, Background, Color, Font, Shadow, Theme, Vector};
 
 use crate::config::ThemeMode;
 use crate::domain::themes::{
-    builtin_theme_by_id, builtin_theme_overrides, format_hex_color, LoadedThemePlugin,
-    CHATWORK_DARK_ID, CHATWORK_LIGHT_ID, PLUGIN_ID_PREFIX, SYSTEM_THEME_ID,
+    best_contrast_text_rgba, builtin_theme_by_id, builtin_theme_overrides, contrast_ratio,
+    format_hex_color, LoadedThemePlugin, CHATWORK_DARK_ID, CHATWORK_LIGHT_ID, PLUGIN_ID_PREFIX,
+    SYSTEM_THEME_ID,
 };
 
 /// Construct an opaque [`Color`] from a 24-bit `0xRRGGBB` hex literal.
@@ -38,6 +39,42 @@ pub const fn hex_alpha(rgb: u32, a: f32) -> Color {
         g: ((rgb >> 8) & 0xFF) as f32 / 255.0,
         b: (rgb & 0xFF) as f32 / 255.0,
         a,
+    }
+}
+
+/// Convert an Iced [`Color`] into normalized `[r, g, b, a]` floats.
+pub fn color_to_rgba(c: Color) -> [f32; 4] {
+    [c.r, c.g, c.b, c.a]
+}
+
+/// Select crisp white (`#FFFFFF`) or near-black (`#0F141A`) text — whichever achieves
+/// strictly higher WCAG 2.1 contrast ratio against `bg`.
+pub fn contrast_text_for(bg: Color) -> Color {
+    ChatworkPalette::color_from_rgba(best_contrast_text_rgba(color_to_rgba(bg)))
+}
+
+/// Select the most readable accent foreground color on `bg`, preferring `p.accent_primary` or
+/// `p.tag_reply_fg` (whichever yields higher contrast >= 4.5:1) and falling back to
+/// [`contrast_text_for`] so links, active toolbar buttons, and reacted pills stay crisp on both
+/// deep-ocean-blue dark themes and bright pastel themes.
+pub fn readable_accent_fg(p: &ChatworkPalette, bg: Color) -> Color {
+    let bg_rgba = color_to_rgba(bg);
+    let accent_r = contrast_ratio(color_to_rgba(p.accent_primary), bg_rgba);
+    let reply_r = contrast_ratio(color_to_rgba(p.tag_reply_fg), bg_rgba);
+    if p.is_dark {
+        if reply_r >= accent_r && reply_r >= 4.5 {
+            p.tag_reply_fg
+        } else if accent_r >= 4.5 {
+            p.accent_primary
+        } else {
+            contrast_text_for(bg)
+        }
+    } else if accent_r >= 4.5 {
+        p.accent_primary
+    } else if reply_r >= 4.5 {
+        p.tag_reply_fg
+    } else {
+        contrast_text_for(bg)
     }
 }
 
@@ -136,7 +173,7 @@ pub const LIGHT: ChatworkPalette = ChatworkPalette {
     header_item_active: hex(0x284360),
     header_input_bg: hex(0x1F3247),
     header_text: hex(0xFFFFFF),
-    header_text_muted: hex(0xA6B8CC),
+    header_text_muted: hex(0xB4C5D8),
 
     sidebar_bg: hex(0xF5F5F4),
     sidebar_item_hover: hex(0xE8ECEF),
@@ -156,21 +193,21 @@ pub const LIGHT: ChatworkPalette = ChatworkPalette {
     border_subtle: hex(0xDCDFE4),
     border_strong: hex(0xC2C8D0),
 
-    text_primary: hex(0x1A1A1A),
-    text_secondary: hex(0x666666),
-    text_muted: hex(0x8C959F),
+    text_primary: hex(0x1F2328),
+    text_secondary: hex(0x4D5560),
+    text_muted: hex(0x5C6570),
     text_on_accent: hex(0xFFFFFF),
 
-    accent_primary: hex(0x006A9C),
-    accent_hover: hex(0x005580),
+    accent_primary: hex(0x006699),
+    accent_hover: hex(0x00527A),
     accent_soft: hex(0xE6F2F8),
-    badge_unread: hex(0x2174D0),
-    badge_mention: hex(0xE03E3E),
+    badge_unread: hex(0x1B66BD),
+    badge_mention: hex(0xCF2B2B),
 
     tag_to_bg: hex(0xDFF3E5),
-    tag_to_fg: hex(0x196B35),
+    tag_to_fg: hex(0x145C2D),
     tag_reply_bg: hex(0xE5F0FA),
-    tag_reply_fg: hex(0x006A9C),
+    tag_reply_fg: hex(0x005A87),
     info_box_border: hex(0xB9C7D9),
     info_box_bg: hex(0xFAFBFD),
     info_title_bg: hex(0xE8EEF7),
@@ -184,15 +221,15 @@ pub const LIGHT: ChatworkPalette = ChatworkPalette {
     reaction_active_border: hex(0x2174D0),
     translation_bg: hex(0xF2F7FF),
     translation_border: hex(0xBDD6F7),
-    unread_divider: hex(0xE03E3E),
+    unread_divider: hex(0xCF2B2B),
     quick_leave_bg: hex(0xEEF7F0),
     quick_leave_border: hex(0xA4D4B4),
     edit_banner_bg: hex(0xFFF8E6),
 
-    task_overdue: hex(0xD93025),
-    success: hex(0x1A7F37),
-    warning: hex(0xB76E00),
-    danger: hex(0xD93025),
+    task_overdue: hex(0xC62828),
+    success: hex(0x166F31),
+    warning: hex(0x9A5B00),
+    danger: hex(0xC62828),
     danger_soft: hex(0xFDECEC),
 
     backdrop: hex_alpha(0x000000, 0.45),
@@ -210,7 +247,7 @@ pub const DARK: ChatworkPalette = ChatworkPalette {
     header_item_active: hex(0x28323E),
     header_input_bg: hex(0x1B2129),
     header_text: hex(0xE6EDF3),
-    header_text_muted: hex(0x8B949E),
+    header_text_muted: hex(0xA3B0BE),
 
     sidebar_bg: hex(0x1B1F24),
     sidebar_item_hover: hex(0x262C34),
@@ -231,20 +268,20 @@ pub const DARK: ChatworkPalette = ChatworkPalette {
     border_strong: hex(0x404954),
 
     text_primary: hex(0xE6EDF3),
-    text_secondary: hex(0x8B949E),
-    text_muted: hex(0x6E7681),
+    text_secondary: hex(0xAAB6C4),
+    text_muted: hex(0x8F9CA9),
     text_on_accent: hex(0xFFFFFF),
 
-    accent_primary: hex(0x3B9AD9),
-    accent_hover: hex(0x52ADE6),
+    accent_primary: hex(0x2374C2),
+    accent_hover: hex(0x1D63A8),
     accent_soft: hex(0x193146),
-    badge_unread: hex(0x2F81F7),
-    badge_mention: hex(0xF85149),
+    badge_unread: hex(0x216AD6),
+    badge_mention: hex(0xD63638),
 
     tag_to_bg: hex(0x1B3B28),
-    tag_to_fg: hex(0x56D364),
+    tag_to_fg: hex(0x63D971),
     tag_reply_bg: hex(0x1A3147),
-    tag_reply_fg: hex(0x58A6FF),
+    tag_reply_fg: hex(0x6CB6FF),
     info_box_border: hex(0x3B4A5E),
     info_box_bg: hex(0x1A2029),
     info_title_bg: hex(0x222E3D),
@@ -255,18 +292,18 @@ pub const DARK: ChatworkPalette = ChatworkPalette {
 
     reaction_bg: hex(0x252B33),
     reaction_active_bg: hex(0x1C3752),
-    reaction_active_border: hex(0x3B9AD9),
+    reaction_active_border: hex(0x6CB6FF),
     translation_bg: hex(0x172230),
     translation_border: hex(0x2D4D70),
-    unread_divider: hex(0xF85149),
+    unread_divider: hex(0xFF7B72),
     quick_leave_bg: hex(0x172B1F),
     quick_leave_border: hex(0x2E5C40),
     edit_banner_bg: hex(0x2F2715),
 
-    task_overdue: hex(0xF85149),
-    success: hex(0x3FB950),
-    warning: hex(0xD29922),
-    danger: hex(0xF85149),
+    task_overdue: hex(0xFF7B72),
+    success: hex(0x4AC26B),
+    warning: hex(0xE3B341),
+    danger: hex(0xFF7B72),
     danger_soft: hex(0x3B1B1D),
 
     backdrop: hex_alpha(0x000000, 0.62),
@@ -437,14 +474,60 @@ impl ChatworkPalette {
 }
 
 static ACTIVE_THEME: OnceLock<RwLock<Option<(String, ChatworkPalette)>>> = OnceLock::new();
+static CHATWORK_WEB_UI_MODE: AtomicBool = AtomicBool::new(false);
 
 fn active_theme_lock() -> &'static RwLock<Option<(String, ChatworkPalette)>> {
     ACTIVE_THEME.get_or_init(|| RwLock::new(None))
 }
 
+/// Returns `true` when the active theme enables 100% original Chatwork Web (Maruni) UI framing,
+/// proportional sans-serif typography, and surface geometry (`chatwork-web-100` / `chatwork-web-dark-100`).
+pub fn is_chatwork_web_ui_mode() -> bool {
+    CHATWORK_WEB_UI_MODE.load(Ordering::Relaxed)
+}
+
+/// Explicitly enable or disable 100% Chatwork Web UI mode.
+pub fn set_chatwork_web_ui_mode(enabled: bool) {
+    CHATWORK_WEB_UI_MODE.store(enabled, Ordering::Relaxed);
+}
+
+fn is_web_ui_theme_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    trimmed.eq_ignore_ascii_case("chatwork-web-100")
+        || trimmed.eq_ignore_ascii_case("chatwork-web-dark-100")
+}
+
+/// Returns `true` when `theme_id` is `"chatwork-web-100"`, `"chatwork-web-dark-100"`, or a custom
+/// plugin whose `base` inherits from either official Chatwork Web 100% theme.
+pub fn theme_id_uses_web_ui(theme_id: &str, plugins: &[LoadedThemePlugin]) -> bool {
+    let trimmed = theme_id.trim();
+    if is_web_ui_theme_id(trimmed) {
+        return true;
+    }
+    let bare_slug = trimmed.strip_prefix(PLUGIN_ID_PREFIX).unwrap_or(trimmed);
+    if let Some(plugin) = plugins.iter().find(|p| {
+        p.id.eq_ignore_ascii_case(trimmed) || p.slug.eq_ignore_ascii_case(bare_slug)
+    }) {
+        return is_web_ui_theme_id(&plugin.base);
+    }
+    false
+}
+
 /// Set the active runtime theme name and [`ChatworkPalette`] used across all UI widgets.
 #[allow(dead_code)]
 pub fn set_active_theme(name: &str, palette: ChatworkPalette) {
+    let trimmed = name.trim();
+    if trimmed.eq_ignore_ascii_case("Chatwork Web 100%")
+        || trimmed.eq_ignore_ascii_case("Chatwork Web Dark 100%")
+        || is_web_ui_theme_id(trimmed)
+    {
+        set_chatwork_web_ui_mode(true);
+    } else if crate::domain::themes::builtin_themes()
+        .iter()
+        .any(|spec| spec.name.eq_ignore_ascii_case(trimmed) || spec.id.eq_ignore_ascii_case(trimmed))
+    {
+        set_chatwork_web_ui_mode(false);
+    }
     if let Ok(mut guard) = active_theme_lock().write() {
         *guard = Some((name.to_string(), palette));
     }
@@ -453,6 +536,7 @@ pub fn set_active_theme(name: &str, palette: ChatworkPalette) {
 /// Clear the active runtime theme override (useful for test isolation).
 #[allow(dead_code)]
 pub fn reset_active_theme() {
+    set_chatwork_web_ui_mode(false);
     if let Ok(mut guard) = active_theme_lock().write() {
         *guard = None;
     }
@@ -467,7 +551,7 @@ pub fn active_theme_name() -> Option<String> {
         .and_then(|g| g.as_ref().map(|(n, _)| n.clone()))
 }
 
-/// Resolve one of the 10 curated built-in themes into `(display_name, ChatworkPalette)`.
+/// Resolve one of the 12 curated built-in themes into `(display_name, ChatworkPalette)`.
 pub fn resolve_builtin_palette(id: &str) -> Option<(String, ChatworkPalette)> {
     let spec = builtin_theme_by_id(id)?;
     let (base_kind, is_dark, overrides) = builtin_theme_overrides(spec.id)?;
@@ -609,6 +693,7 @@ pub const FONT_PRESET_CASCADIA_MONO: &str = "cascadia-mono";
 pub const FONT_PRESET_CASCADIA_CODE: &str = "cascadia-code";
 pub const FONT_PRESET_CONSOLAS: &str = "consolas";
 pub const FONT_PRESET_SYSTEM: &str = "system";
+pub const FONT_PRESET_CHATWORK_WEB: &str = "chatwork-web";
 
 static ACTIVE_FONT_PRESET: AtomicU8 = AtomicU8::new(0);
 
@@ -617,6 +702,8 @@ fn preset_to_code(preset: &str) -> u8 {
         "cascadia-code" | "cascadiacode" | "code" => 1,
         "consolas" => 2,
         "system" | "sans" | "default" => 3,
+        "chatwork-web" | "chatwork" | "web" | "chatwork web" | "segoe-ui" | "segoe ui"
+        | "segoeui" => 4,
         _ => 0,
     }
 }
@@ -634,8 +721,36 @@ pub fn active_font_preset_id() -> &'static str {
         1 => FONT_PRESET_CASCADIA_CODE,
         2 => FONT_PRESET_CONSOLAS,
         3 => FONT_PRESET_SYSTEM,
+        4 => FONT_PRESET_CHATWORK_WEB,
         _ => FONT_PRESET_CASCADIA_MONO,
     }
+}
+
+/// Proportional UI font matching live `https://www.chatwork.com/` (`Segoe UI` on Windows,
+/// `-apple-system` / San Francisco via `Font::DEFAULT` on macOS, system sans elsewhere).
+pub fn web_ui_font() -> Font {
+    #[cfg(target_os = "windows")]
+    {
+        Font::with_name("Segoe UI")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Font::DEFAULT
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        Font::DEFAULT
+    }
+}
+
+/// Returns `true` when the active UI typography is proportional sans-serif
+/// (`Chatwork Web` UI mode, `chatwork-web` preset, or `system` sans preset).
+pub fn is_proportional_ui_font() -> bool {
+    is_chatwork_web_ui_mode()
+        || matches!(
+            active_font_preset_id(),
+            FONT_PRESET_SYSTEM | FONT_PRESET_CHATWORK_WEB
+        )
 }
 
 /// Default developer/coding UI font for the current platform (`Cascadia Mono` on Windows,
@@ -655,7 +770,7 @@ pub fn default_ui_font() -> Font {
     }
 }
 
-/// Resolve an Iced [`Font`] for a named preset (`cascadia-mono`, `cascadia-code`, `consolas`, `system`).
+/// Resolve an Iced [`Font`] for a named preset (`cascadia-mono`, `cascadia-code`, `consolas`, `system`, `chatwork-web`).
 pub fn ui_font_for_preset(preset: &str) -> Font {
     match preset.trim().to_ascii_lowercase().as_str() {
         "cascadia-code" | "cascadiacode" | "code" => {
@@ -687,13 +802,20 @@ pub fn ui_font_for_preset(preset: &str) -> Font {
             }
         }
         "system" | "sans" | "default" => Font::DEFAULT,
+        "chatwork-web" | "chatwork" | "web" | "chatwork web" | "segoe-ui" | "segoe ui"
+        | "segoeui" => web_ui_font(),
         _ => default_ui_font(),
     }
 }
 
-/// Active UI regular font (synchronized with `set_active_font_preset`, defaults to `default_ui_font()`).
+/// Active UI regular font (returns [`web_ui_font()`] in Chatwork Web 100% UI mode to match
+/// live `www.chatwork.com`, otherwise uses the configured `font_preset`).
 pub fn active_ui_font() -> Font {
-    ui_font_for_preset(active_font_preset_id())
+    if is_chatwork_web_ui_mode() {
+        web_ui_font()
+    } else {
+        ui_font_for_preset(active_font_preset_id())
+    }
 }
 
 /// Bold UI font matching the active coding/UI font preset.
@@ -714,7 +836,7 @@ pub fn font_semibold() -> Font {
 
 /// Monospace coding font for `[code]` blocks, shortcuts, and raw BBCode inspection.
 pub fn font_mono() -> Font {
-    if active_font_preset_id() == FONT_PRESET_SYSTEM {
+    if is_proportional_ui_font() {
         #[cfg(target_os = "windows")]
         {
             Font::with_name("Consolas")
@@ -799,6 +921,33 @@ pub fn sidebar_panel(theme: &Theme) -> container::Style {
     }
 }
 
+/// Top search/tab/filter header inside the Left Room Sidebar.
+/// In Chatwork Web 100% UI mode, renders crisp elevated `#FFFFFF` (`#182D46` dark) over the room list.
+pub fn sidebar_header_bar(theme: &Theme) -> container::Style {
+    let p = palette_from_theme(theme);
+    if is_chatwork_web_ui_mode() {
+        container::Style {
+            background: Some(Background::Color(p.surface_elevated)),
+            text_color: Some(p.text_primary),
+            border: Border {
+                color: p.border_strong,
+                width: 0.0,
+                radius: Radius::default(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    } else {
+        container::Style {
+            background: Some(Background::Color(p.sidebar_bg)),
+            text_color: Some(p.text_primary),
+            border: Border::default(),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
+}
+
 pub fn timeline_panel(theme: &Theme) -> container::Style {
     let p = palette_from_theme(theme);
     container::Style {
@@ -812,11 +961,20 @@ pub fn timeline_panel(theme: &Theme) -> container::Style {
 
 pub fn room_header_bar(theme: &Theme) -> container::Style {
     let p = palette_from_theme(theme);
+    let web = is_chatwork_web_ui_mode();
     container::Style {
-        background: Some(Background::Color(p.timeline_bg)),
+        background: Some(Background::Color(if web {
+            p.surface_elevated
+        } else {
+            p.timeline_bg
+        })),
         text_color: Some(p.text_primary),
         border: Border {
-            color: p.border_subtle,
+            color: if web {
+                p.border_strong
+            } else {
+                p.border_subtle
+            },
             width: 0.0,
             radius: Radius::default(),
         },
@@ -849,13 +1007,14 @@ pub fn composer_panel(theme: &Theme) -> container::Style {
 
 pub fn card(theme: &Theme) -> container::Style {
     let p = palette_from_theme(theme);
+    let web = is_chatwork_web_ui_mode();
     container::Style {
         background: Some(Background::Color(p.surface_elevated)),
         text_color: Some(p.text_primary),
         border: Border {
             color: p.border_subtle,
             width: 1.0,
-            radius: 6.0.into(),
+            radius: if web { 4.0.into() } else { 6.0.into() },
         },
         shadow: Shadow::default(),
         snap: true,
@@ -864,13 +1023,14 @@ pub fn card(theme: &Theme) -> container::Style {
 
 pub fn subtle_card(theme: &Theme) -> container::Style {
     let p = palette_from_theme(theme);
+    let web = is_chatwork_web_ui_mode();
     container::Style {
         background: Some(Background::Color(p.surface_subtle)),
         text_color: Some(p.text_primary),
         border: Border {
             color: p.border_subtle,
             width: 1.0,
-            radius: 6.0.into(),
+            radius: if web { 4.0.into() } else { 6.0.into() },
         },
         shadow: Shadow::default(),
         snap: true,
@@ -909,13 +1069,14 @@ pub fn modal_card(theme: &Theme) -> container::Style {
 
 pub fn popover_card(theme: &Theme) -> container::Style {
     let p = palette_from_theme(theme);
+    let web = is_chatwork_web_ui_mode();
     container::Style {
         background: Some(Background::Color(p.surface_elevated)),
         text_color: Some(p.text_primary),
         border: Border {
             color: p.border_strong,
             width: 1.0,
-            radius: 8.0.into(),
+            radius: if web { 6.0.into() } else { 8.0.into() },
         },
         shadow: Shadow {
             color: p.shadow_color,
@@ -928,13 +1089,14 @@ pub fn popover_card(theme: &Theme) -> container::Style {
 
 pub fn tooltip_box(theme: &Theme) -> container::Style {
     let p = palette_from_theme(theme);
+    let bg = if p.is_dark {
+        hex(0x0B0E12)
+    } else {
+        hex(0x1E2936)
+    };
     container::Style {
-        background: Some(Background::Color(if p.is_dark {
-            hex(0x0B0E12)
-        } else {
-            hex(0x1E2936)
-        })),
-        text_color: Some(hex(0xFFFFFF)),
+        background: Some(Background::Color(bg)),
+        text_color: Some(contrast_text_for(bg)),
         border: Border {
             color: p.border_subtle,
             width: 1.0,
@@ -951,33 +1113,60 @@ pub fn tooltip_box(theme: &Theme) -> container::Style {
 
 pub fn hover_action_bar(theme: &Theme) -> container::Style {
     let p = palette_from_theme(theme);
-    container::Style {
-        background: Some(Background::Color(p.surface_elevated)),
-        text_color: Some(p.text_primary),
-        border: Border {
-            color: p.border_strong,
-            width: 1.0,
-            radius: 6.0.into(),
-        },
-        shadow: Shadow {
-            color: p.shadow_color,
-            offset: Vector::new(0.0, 2.0),
-            blur_radius: 8.0,
-        },
-        snap: true,
+    if is_chatwork_web_ui_mode() {
+        container::Style {
+            background: Some(Background::Color(if p.is_dark {
+                hex(0x182D46)
+            } else {
+                hex(0xFFFFFF)
+            })),
+            text_color: Some(p.text_primary),
+            border: Border {
+                color: if p.is_dark {
+                    hex(0x2E5190)
+                } else {
+                    hex(0xCADAF7)
+                },
+                width: 1.0,
+                radius: 3.0.into(),
+            },
+            shadow: Shadow {
+                color: hex_alpha(0x000000, 0.22),
+                offset: Vector::new(0.0, 1.0),
+                blur_radius: 3.0,
+            },
+            snap: true,
+        }
+    } else {
+        container::Style {
+            background: Some(Background::Color(p.surface_elevated)),
+            text_color: Some(p.text_primary),
+            border: Border {
+                color: p.border_strong,
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            shadow: Shadow {
+                color: p.shadow_color,
+                offset: Vector::new(0.0, 2.0),
+                blur_radius: 8.0,
+            },
+            snap: true,
+        }
     }
 }
 
 /// `[info]` container card.
 pub fn info_box(theme: &Theme) -> container::Style {
     let p = palette_from_theme(theme);
+    let web = is_chatwork_web_ui_mode();
     container::Style {
         background: Some(Background::Color(p.info_box_bg)),
         text_color: Some(p.text_primary),
         border: Border {
             color: p.info_box_border,
             width: 1.0,
-            radius: 5.0.into(),
+            radius: if web { 4.0.into() } else { 5.0.into() },
         },
         shadow: Shadow::default(),
         snap: true,
@@ -987,13 +1176,14 @@ pub fn info_box(theme: &Theme) -> container::Style {
 /// `[title]` bar inside `[info]`.
 pub fn info_title_bar(theme: &Theme) -> container::Style {
     let p = palette_from_theme(theme);
+    let web = is_chatwork_web_ui_mode();
     container::Style {
         background: Some(Background::Color(p.info_title_bg)),
         text_color: Some(p.text_primary),
         border: Border {
             color: p.info_box_border,
             width: 0.0,
-            radius: border::top(4.0),
+            radius: border::top(if web { 3.0 } else { 4.0 }),
         },
         shadow: Shadow::default(),
         snap: true,
@@ -1003,32 +1193,43 @@ pub fn info_title_bar(theme: &Theme) -> container::Style {
 /// `[code]` monospace card.
 pub fn code_block(theme: &Theme) -> container::Style {
     let p = palette_from_theme(theme);
+    let web = is_chatwork_web_ui_mode();
     container::Style {
         background: Some(Background::Color(p.code_bg)),
         text_color: Some(p.text_primary),
         border: Border {
             color: p.code_border,
             width: 1.0,
-            radius: 5.0.into(),
+            radius: if web { 4.0.into() } else { 5.0.into() },
         },
         shadow: Shadow::default(),
         snap: true,
     }
 }
 
-/// `[qt]` quote card background.
+/// `[qt]` quote card background (flat transparent stripe layout in Chatwork Web 100% UI mode).
 pub fn quote_block(theme: &Theme) -> container::Style {
     let p = palette_from_theme(theme);
-    container::Style {
-        background: Some(Background::Color(p.quote_bg)),
-        text_color: Some(p.text_primary),
-        border: Border {
-            color: p.border_subtle,
-            width: 1.0,
-            radius: 4.0.into(),
-        },
-        shadow: Shadow::default(),
-        snap: true,
+    if is_chatwork_web_ui_mode() {
+        container::Style {
+            background: None,
+            text_color: Some(p.text_primary),
+            border: Border::default(),
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    } else {
+        container::Style {
+            background: Some(Background::Color(p.quote_bg)),
+            text_color: Some(p.text_primary),
+            border: Border {
+                color: p.border_subtle,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
     }
 }
 
@@ -1144,12 +1345,12 @@ pub fn reply_pill(theme: &Theme) -> container::Style {
     }
 }
 
-/// Blue unread count pill (`#2174D0` / `#2F81F7`).
+/// Blue unread count pill (`#1B66BD` / `#256FE0`).
 pub fn unread_badge(theme: &Theme) -> container::Style {
     let p = palette_from_theme(theme);
     container::Style {
         background: Some(Background::Color(p.badge_unread)),
-        text_color: Some(Color::WHITE),
+        text_color: Some(contrast_text_for(p.badge_unread)),
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
@@ -1160,12 +1361,12 @@ pub fn unread_badge(theme: &Theme) -> container::Style {
     }
 }
 
-/// Red TO / mention badge pill (`#E03E3E` / `#F85149`).
+/// Red TO / mention badge pill (`#CF2B2B` / `#D93832`).
 pub fn mention_badge(theme: &Theme) -> container::Style {
     let p = palette_from_theme(theme);
     container::Style {
         background: Some(Background::Color(p.badge_mention)),
-        text_color: Some(Color::WHITE),
+        text_color: Some(contrast_text_for(p.badge_mention)),
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
@@ -1208,29 +1409,84 @@ pub fn danger_banner(theme: &Theme) -> container::Style {
     }
 }
 
+/// High-contrast `(background, text_fg, close_fg)` tuple for floating toast notifications.
+/// Ensures toasts always pop crisply over both Light and Dark canvases (`text_fg >= 5.5:1`,
+/// `close_fg >= 4.5:1`) without ever inheriting light-mode dark ink.
+pub fn toast_colors(p: &ChatworkPalette, is_error: bool) -> (Color, Color, Color) {
+    if is_error {
+        let bg = if contrast_ratio(color_to_rgba(p.danger), color_to_rgba(Color::WHITE)) >= 5.5 {
+            p.danger
+        } else {
+            hex(0xB91C1C)
+        };
+        let close_fg =
+            if contrast_ratio(color_to_rgba(hex(0xFEE2E2)), color_to_rgba(bg)) >= 4.5 {
+                hex(0xFEE2E2)
+            } else {
+                Color::WHITE
+            };
+        (bg, Color::WHITE, close_fg)
+    } else {
+        let bg = if p.is_dark {
+            hex(0x243447)
+        } else {
+            hex(0x1A2533)
+        };
+        (bg, Color::WHITE, hex(0xCBD5E1))
+    }
+}
+
 /// Floating toast notification container.
 pub fn toast_card(is_error: bool) -> impl Fn(&Theme) -> container::Style {
     move |theme: &Theme| {
         let p = palette_from_theme(theme);
+        let (bg, text_fg, _) = toast_colors(&p, is_error);
+        let border_color = if is_error {
+            hex_alpha(0xFFFFFF, 0.22)
+        } else if p.is_dark {
+            hex_alpha(0xFFFFFF, 0.16)
+        } else {
+            hex_alpha(0xFFFFFF, 0.12)
+        };
         container::Style {
-            background: Some(Background::Color(if is_error {
-                p.danger
-            } else if p.is_dark {
-                hex(0x23303E)
-            } else {
-                hex(0x1E2936)
-            })),
-            text_color: Some(Color::WHITE),
+            background: Some(Background::Color(bg)),
+            text_color: Some(text_fg),
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: 8.0.into(),
+            },
+            shadow: Shadow {
+                color: hex_alpha(0x000000, if p.is_dark { 0.45 } else { 0.24 }),
+                offset: Vector::new(0.0, 4.0),
+                blur_radius: 14.0,
+            },
+            snap: true,
+        }
+    }
+}
+
+/// High-contrast close `×` button style tailored for floating toast notifications.
+#[allow(dead_code)]
+pub fn toast_close_button(is_error: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |theme: &Theme, status: button::Status| {
+        let p = palette_from_theme(theme);
+        let (_, _, close_fg) = toast_colors(&p, is_error);
+        let (bg, fg) = match status {
+            button::Status::Hovered | button::Status::Pressed => {
+                (Some(Background::Color(hex_alpha(0xFFFFFF, 0.14))), Color::WHITE)
+            }
+            _ => (None, close_fg),
+        };
+        button::Style {
+            background: bg,
+            text_color: fg,
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: 6.0.into(),
+                radius: 4.0.into(),
             },
-            shadow: Shadow {
-                color: p.shadow_color,
-                offset: Vector::new(0.0, 4.0),
-                blur_radius: 12.0,
-            },
+            shadow: Shadow::default(),
             snap: true,
         }
     }
@@ -1240,7 +1496,7 @@ pub fn toast_card(is_error: bool) -> impl Fn(&Theme) -> container::Style {
 pub fn avatar_circle(bg: Color) -> impl Fn(&Theme) -> container::Style {
     move |_theme: &Theme| container::Style {
         background: Some(Background::Color(bg)),
-        text_color: Some(Color::WHITE),
+        text_color: Some(contrast_text_for(bg)),
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
@@ -1276,6 +1532,64 @@ pub fn message_row(
 ) -> impl Fn(&Theme) -> container::Style {
     move |theme: &Theme| {
         let p = palette_from_theme(theme);
+        if is_chatwork_web_ui_mode() {
+            let hover_border = if p.is_dark {
+                hex(0x2E5190)
+            } else {
+                hex(0xCADAF7)
+            };
+            let (bg, border_color) = if is_highlighted {
+                (
+                    Some(Background::Color(p.timeline_highlight_bg)),
+                    if is_hovered {
+                        hover_border
+                    } else {
+                        Color::TRANSPARENT
+                    },
+                )
+            } else if is_mention && is_hovered {
+                (
+                    Some(Background::Color(if p.is_dark {
+                        hex(0x023B3C)
+                    } else {
+                        hex(0xEFFBF8)
+                    })),
+                    hover_border,
+                )
+            } else if is_mention {
+                (
+                    Some(Background::Color(if p.is_dark {
+                        hex(0x013738)
+                    } else {
+                        hex(0xE4F6F3)
+                    })),
+                    Color::TRANSPARENT,
+                )
+            } else if is_hovered {
+                (
+                    Some(Background::Color(if p.is_dark {
+                        hex(0x18283B)
+                    } else {
+                        hex(0xFFFFFF)
+                    })),
+                    hover_border,
+                )
+            } else {
+                (None, Color::TRANSPARENT)
+            };
+            return container::Style {
+                background: bg,
+                text_color: Some(p.text_primary),
+                border: Border {
+                    color: border_color,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: true,
+            };
+        }
+
         let bg = if is_highlighted {
             Some(Background::Color(p.timeline_highlight_bg))
         } else if is_mention {
@@ -1435,18 +1749,26 @@ pub fn splitter_handle(theme: &Theme) -> container::Style {
 
 pub fn primary_button(theme: &Theme, status: button::Status) -> button::Style {
     let p = palette_from_theme(theme);
+    let web = is_chatwork_web_ui_mode();
     let bg = match status {
         button::Status::Active => p.accent_primary,
         button::Status::Hovered | button::Status::Pressed => p.accent_hover,
         button::Status::Disabled => p.border_strong,
     };
+    let fg = if status == button::Status::Disabled
+        || contrast_ratio(color_to_rgba(p.text_on_accent), color_to_rgba(bg)) < 4.5
+    {
+        contrast_text_for(bg)
+    } else {
+        p.text_on_accent
+    };
     button::Style {
         background: Some(Background::Color(bg)),
-        text_color: p.text_on_accent,
+        text_color: fg,
         border: Border {
             color: Color::TRANSPARENT,
             width: 0.0,
-            radius: 5.0.into(),
+            radius: if web { 2.0.into() } else { 5.0.into() },
         },
         shadow: Shadow::default(),
         snap: true,
@@ -1455,6 +1777,45 @@ pub fn primary_button(theme: &Theme, status: button::Status) -> button::Style {
 
 pub fn secondary_button(theme: &Theme, status: button::Status) -> button::Style {
     let p = palette_from_theme(theme);
+    if is_chatwork_web_ui_mode() {
+        let bg = match status {
+            button::Status::Active => {
+                if p.is_dark {
+                    hex(0x182D46)
+                } else {
+                    hex(0xF8FAFC)
+                }
+            }
+            button::Status::Hovered | button::Status::Pressed => {
+                if p.is_dark {
+                    hex(0x1F3552)
+                } else {
+                    hex(0xFFFFFF)
+                }
+            }
+            button::Status::Disabled => p.surface_subtle,
+        };
+        return button::Style {
+            background: Some(Background::Color(bg)),
+            text_color: if status == button::Status::Disabled {
+                p.text_muted
+            } else {
+                p.text_primary
+            },
+            border: Border {
+                color: if p.is_dark {
+                    hex(0x36506E)
+                } else {
+                    hex(0x8BA0B9)
+                },
+                width: 1.0,
+                radius: 2.0.into(),
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        };
+    }
+
     let bg = match status {
         button::Status::Active => p.surface_elevated,
         button::Status::Hovered | button::Status::Pressed => p.surface_hover,
@@ -1480,7 +1841,7 @@ pub fn secondary_button(theme: &Theme, status: button::Status) -> button::Style 
 pub fn danger_button(theme: &Theme, status: button::Status) -> button::Style {
     let p = palette_from_theme(theme);
     let (bg, fg) = match status {
-        button::Status::Active => (p.danger, Color::WHITE),
+        button::Status::Active => (p.danger, contrast_text_for(p.danger)),
         button::Status::Hovered | button::Status::Pressed => (hex(0xB91C1C), Color::WHITE),
         button::Status::Disabled => (p.danger_soft, p.text_muted),
     };
@@ -1572,6 +1933,54 @@ pub fn sidebar_room_button_styled(
 ) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme: &Theme, status: button::Status| {
         let p = palette_from_theme(theme);
+        if is_chatwork_web_ui_mode() {
+            let (bg, border_color, text_color) = if is_active {
+                (
+                    Some(Background::Color(if p.is_dark {
+                        hex(0x09275A)
+                    } else {
+                        hex_alpha(0xCCDFF5, 0.5)
+                    })),
+                    if p.is_dark {
+                        hex(0x78A7FF)
+                    } else {
+                        hex(0x2E508E)
+                    },
+                    if p.is_dark {
+                        hex(0xFFFFFF)
+                    } else {
+                        hex(0x000000)
+                    },
+                )
+            } else {
+                let bg = match status {
+                    button::Status::Pressed => Some(Background::Color(if p.is_dark {
+                        hex(0x1F3552)
+                    } else {
+                        hex(0xD2DBE5)
+                    })),
+                    button::Status::Hovered => Some(Background::Color(if p.is_dark {
+                        hex(0x16273B)
+                    } else {
+                        hex(0xFFFFFF)
+                    })),
+                    _ => None,
+                };
+                (bg, Color::TRANSPARENT, p.text_primary)
+            };
+            return button::Style {
+                background: bg,
+                text_color,
+                border: Border {
+                    color: border_color,
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                shadow: Shadow::default(),
+                snap: true,
+            };
+        }
+
         let bg = if is_active {
             Some(Background::Color(p.sidebar_item_active))
         } else {
@@ -1630,13 +2039,17 @@ pub fn filter_pill_button(active: bool) -> impl Fn(&Theme, button::Status) -> bu
     move |theme: &Theme, status: button::Status| {
         let p = palette_from_theme(theme);
         let (bg, fg, border_color) = if active {
-            (p.accent_primary, p.text_on_accent, p.accent_primary)
+            (
+                p.accent_primary,
+                contrast_text_for(p.accent_primary),
+                p.accent_primary,
+            )
         } else {
             let bg = match status {
                 button::Status::Hovered | button::Status::Pressed => p.sidebar_item_hover,
-                _ => p.surface_elevated,
+                _ => p.surface_subtle,
             };
-            (bg, p.text_secondary, p.border_subtle)
+            (bg, p.text_primary, p.border_subtle)
         };
         button::Style {
             background: Some(Background::Color(bg)),
@@ -1655,8 +2068,9 @@ pub fn filter_pill_button(active: bool) -> impl Fn(&Theme, button::Status) -> bu
 pub fn toolbar_button(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme: &Theme, status: button::Status| {
         let p = palette_from_theme(theme);
+        let active_fg = readable_accent_fg(&p, p.accent_soft);
         let (bg, fg) = if active {
-            (Some(Background::Color(p.accent_soft)), p.accent_primary)
+            (Some(Background::Color(p.accent_soft)), active_fg)
         } else {
             let bg = match status {
                 button::Status::Hovered | button::Status::Pressed => {
@@ -1671,7 +2085,7 @@ pub fn toolbar_button(active: bool) -> impl Fn(&Theme, button::Status) -> button
             text_color: fg,
             border: Border {
                 color: if active {
-                    p.accent_primary
+                    active_fg
                 } else {
                     Color::TRANSPARENT
                 },
@@ -1708,14 +2122,39 @@ pub fn hover_action_button(theme: &Theme, status: button::Status) -> button::Sty
 pub fn reaction_pill_button(reacted: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme: &Theme, status: button::Status| {
         let p = palette_from_theme(theme);
+        let web = is_chatwork_web_ui_mode();
         let (bg, border_color, fg) = if reacted {
-            (p.reaction_active_bg, p.reaction_active_border, p.accent_primary)
+            let active_fg = if web && !p.is_dark {
+                hex(0x2E5190)
+            } else {
+                readable_accent_fg(&p, p.reaction_active_bg)
+            };
+            (
+                p.reaction_active_bg,
+                if web && !p.is_dark {
+                    hex(0x2E5190)
+                } else if p.is_dark {
+                    active_fg
+                } else {
+                    p.reaction_active_border
+                },
+                active_fg,
+            )
         } else {
             let bg = match status {
                 button::Status::Hovered | button::Status::Pressed => p.surface_hover,
                 _ => p.reaction_bg,
             };
-            (bg, p.border_subtle, p.text_primary)
+            let inactive_border = if web {
+                if p.is_dark {
+                    p.border_strong
+                } else {
+                    hex(0x8BA0B9)
+                }
+            } else {
+                p.border_subtle
+            };
+            (bg, inactive_border, p.text_primary)
         };
         button::Style {
             background: Some(Background::Color(bg)),
@@ -1733,9 +2172,20 @@ pub fn reaction_pill_button(reacted: bool) -> impl Fn(&Theme, button::Status) ->
 
 pub fn link_button(theme: &Theme, status: button::Status) -> button::Style {
     let p = palette_from_theme(theme);
+    let base_fg = readable_accent_fg(&p, p.timeline_bg);
     let fg = match status {
-        button::Status::Hovered | button::Status::Pressed => p.accent_hover,
-        _ => p.accent_primary,
+        button::Status::Hovered | button::Status::Pressed => {
+            let min_r = if p.is_dark { 5.0 } else { 4.5 };
+            if contrast_ratio(color_to_rgba(p.accent_hover), color_to_rgba(p.timeline_bg)) >= min_r
+            {
+                p.accent_hover
+            } else if p.is_dark {
+                p.text_primary
+            } else {
+                base_fg
+            }
+        }
+        _ => base_fg,
     };
     button::Style {
         background: None,
@@ -1794,41 +2244,64 @@ pub fn mention_item_button(selected: bool) -> impl Fn(&Theme, button::Status) ->
 // TextInput & TextEditor Styles
 // =============================================================================
 
-#[allow(dead_code)]
 pub fn header_search_input(theme: &Theme, status: text_input::Status) -> text_input::Style {
     let p = palette_from_theme(theme);
-    let border_color = match status {
-        text_input::Status::Focused { .. } => p.accent_primary,
-        text_input::Status::Hovered => hex_alpha(0xFFFFFF, 0.30),
-        _ => hex_alpha(0xFFFFFF, 0.14),
+    let web = is_chatwork_web_ui_mode();
+    let border_color = if web {
+        match status {
+            text_input::Status::Focused { .. } => hex(0x78A7FF),
+            text_input::Status::Hovered => hex(0x4E6D91),
+            _ => hex(0x36506E),
+        }
+    } else {
+        match status {
+            text_input::Status::Focused { .. } => p.accent_primary,
+            text_input::Status::Hovered => hex_alpha(0xFFFFFF, 0.30),
+            _ => hex_alpha(0xFFFFFF, 0.18),
+        }
     };
     text_input::Style {
         background: Background::Color(p.header_input_bg),
         border: Border {
             color: border_color,
             width: 1.0,
-            radius: 5.0.into(),
+            radius: if web { 4.0.into() } else { 6.0.into() },
         },
         icon: p.header_text_muted,
         placeholder: p.header_text_muted,
         value: p.header_text,
-        selection: p.accent_primary,
+        selection: p.accent_soft,
     }
 }
 
 pub fn search_input(theme: &Theme, status: text_input::Status) -> text_input::Style {
     let p = palette_from_theme(theme);
-    let border_color = match status {
-        text_input::Status::Focused { .. } => p.accent_primary,
-        text_input::Status::Hovered => p.border_strong,
-        _ => p.border_subtle,
+    let web = is_chatwork_web_ui_mode();
+    let border_color = if web {
+        match status {
+            text_input::Status::Focused { .. } => {
+                if p.is_dark {
+                    p.accent_primary
+                } else {
+                    hex(0x2E5190)
+                }
+            }
+            text_input::Status::Hovered => p.border_strong,
+            _ => p.border_strong,
+        }
+    } else {
+        match status {
+            text_input::Status::Focused { .. } => p.accent_primary,
+            text_input::Status::Hovered => p.border_strong,
+            _ => p.border_subtle,
+        }
     };
     text_input::Style {
         background: Background::Color(p.surface_elevated),
         border: Border {
             color: border_color,
             width: 1.0,
-            radius: 5.0.into(),
+            radius: if web { 4.0.into() } else { 5.0.into() },
         },
         icon: p.text_muted,
         placeholder: p.text_muted,
@@ -1843,6 +2316,40 @@ pub fn form_input(theme: &Theme, status: text_input::Status) -> text_input::Styl
 
 pub fn composer_editor(theme: &Theme, status: text_editor::Status) -> text_editor::Style {
     let p = palette_from_theme(theme);
+    if is_chatwork_web_ui_mode() {
+        let border_color = match status {
+            text_editor::Status::Focused { .. } => {
+                if p.is_dark {
+                    hex(0x78A7FF)
+                } else {
+                    hex(0x2A477F)
+                }
+            }
+            _ => {
+                if p.is_dark {
+                    hex(0x36506E)
+                } else {
+                    hex(0xA9BACE)
+                }
+            }
+        };
+        return text_editor::Style {
+            background: Background::Color(if p.is_dark {
+                hex(0x182D46)
+            } else {
+                hex(0xFFFFFF)
+            }),
+            border: Border {
+                color: border_color,
+                width: 1.0,
+                radius: 2.0.into(),
+            },
+            placeholder: p.text_muted,
+            value: p.text_primary,
+            selection: p.accent_soft,
+        };
+    }
+
     let border_color = match status {
         text_editor::Status::Focused { .. } => p.accent_primary,
         text_editor::Status::Hovered => p.border_strong,
@@ -2042,7 +2549,7 @@ pub fn chatwork_checkbox(theme: &Theme, status: checkbox::Status) -> checkbox::S
         } else {
             p.surface_elevated
         }),
-        icon_color: Color::WHITE,
+        icon_color: contrast_text_for(p.accent_primary),
         border: Border {
             color: if is_checked || is_hovered {
                 p.accent_primary
@@ -2187,15 +2694,26 @@ pub fn calendar_day_button(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// Serialize tests that mutate process-global runtime theme / font / Web UI mode flags.
+    static RUNTIME_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn resolves_coding_and_system_font_presets() {
+        let _guard = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        set_chatwork_web_ui_mode(false);
+
         assert_eq!(ui_font_for_preset("system"), Font::DEFAULT);
+        assert_eq!(ui_font_for_preset(FONT_PRESET_CHATWORK_WEB), web_ui_font());
+        assert_eq!(ui_font_for_preset("Segoe UI"), web_ui_font());
+        assert_eq!(ui_font_for_preset("web"), web_ui_font());
         assert_eq!(ui_font_for_preset("cascadia-mono"), default_ui_font());
         assert_eq!(ui_font_for_preset("unknown-preset"), default_ui_font());
 
         #[cfg(target_os = "windows")]
         {
+            assert_eq!(web_ui_font(), Font::with_name("Segoe UI"));
             assert_eq!(default_ui_font(), Font::with_name("Cascadia Mono"));
             assert_eq!(
                 ui_font_for_preset("cascadia-code"),
@@ -2204,12 +2722,35 @@ mod tests {
             assert_eq!(ui_font_for_preset("consolas"), Font::with_name("Consolas"));
         }
 
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(web_ui_font(), Font::DEFAULT);
+        }
+
         // Bold & semibold preserve the active font family and set expected weights
         set_active_font_preset("cascadia-mono");
+        assert!(!is_proportional_ui_font());
         assert_eq!(font_bold().family, default_ui_font().family);
         assert_eq!(font_bold().weight, font::Weight::Bold);
         assert_eq!(font_semibold().weight, font::Weight::Semibold);
         assert_eq!(font_mono().family, default_ui_font().family);
+
+        // Chatwork Web font preset enables proportional UI typography while keeping monospace code font
+        set_active_font_preset(FONT_PRESET_CHATWORK_WEB);
+        assert_eq!(active_font_preset_id(), FONT_PRESET_CHATWORK_WEB);
+        assert!(is_proportional_ui_font());
+        assert_eq!(active_ui_font(), web_ui_font());
+        assert_eq!(font_bold().family, web_ui_font().family);
+        assert_eq!(font_semibold().family, web_ui_font().family);
+        assert_ne!(font_mono(), web_ui_font());
+
+        // System sans preset is also proportional
+        set_active_font_preset(FONT_PRESET_SYSTEM);
+        assert!(is_proportional_ui_font());
+        assert_eq!(active_ui_font(), Font::DEFAULT);
+        assert_ne!(font_mono(), Font::DEFAULT);
+
+        set_active_font_preset(FONT_PRESET_CASCADIA_MONO);
     }
 
     #[test]
@@ -2232,15 +2773,17 @@ mod tests {
     }
 
     #[test]
-    fn resolves_all_10_builtin_themes_and_custom_plugin_overrides() {
+    fn resolves_all_builtin_themes_and_custom_plugin_overrides() {
         let builtins = crate::domain::themes::builtin_themes();
-        assert_eq!(builtins.len(), 10);
+        assert_eq!(builtins.len(), 12);
         for spec in builtins {
             let (id, name, pal) = resolve_theme_palette(spec.id, ThemeMode::System, false, &[]);
             assert_eq!(id, spec.id);
             assert_eq!(name, spec.name);
             assert_eq!(pal.is_dark, spec.is_dark);
         }
+        assert!(resolve_builtin_palette("chatwork-web-100").is_some());
+        assert!(resolve_builtin_palette("chatwork-web-dark-100").is_some());
 
         // Custom plugin extending "tokyo-night" with partial accent + timeline overrides
         let raw_plugin = r##"{
@@ -2280,12 +2823,381 @@ mod tests {
         assert!(!fb_pal.is_dark);
 
         // Runtime active theme store roundtrip + reset isolation
+        let _guard = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         set_active_theme("Tokyo Night", tokyo);
         assert_eq!(active_theme_name().as_deref(), Some("Tokyo Night"));
+        assert!(!is_chatwork_web_ui_mode());
         assert_eq!(palette(true), tokyo);
         assert_eq!(palette(false), LIGHT);
         reset_active_theme();
         assert_eq!(active_theme_name(), None);
+        assert!(!is_chatwork_web_ui_mode());
         assert_eq!(palette(true), DARK);
+    }
+
+    #[test]
+    fn web_ui_mode_toggles_cleanly_for_web_themes_and_switches_typography_to_system_sans() {
+        let _guard = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_active_theme();
+        set_active_font_preset("cascadia-mono");
+
+        // Built-in detection
+        assert!(theme_id_uses_web_ui("chatwork-web-100", &[]));
+        assert!(theme_id_uses_web_ui("CHATWORK-WEB-DARK-100", &[]));
+        assert!(!theme_id_uses_web_ui("chatwork-light", &[]));
+        assert!(!theme_id_uses_web_ui("tokyo-night", &[]));
+        assert!(!theme_id_uses_web_ui("system", &[]));
+
+        // Custom plugin inheriting from chatwork-web-100 enables Web UI mode too
+        let custom_web = crate::domain::themes::parse_theme_plugin_json(
+            r##"{"schema_version":1,"id":"web-brand","name":"Web Brand","base":"chatwork-web-100","colors":{"accent_primary":"#1A50B7"}}"##,
+            Some("web-brand"),
+            std::path::PathBuf::from("web-brand.json"),
+        )
+        .expect("valid web plugin");
+        assert!(theme_id_uses_web_ui("plugin:web-brand", &[custom_web.clone()]));
+        assert!(theme_id_uses_web_ui("web-brand", &[custom_web]));
+
+        // Activating Chatwork Web 100% switches UI font to web_ui_font() while preserving monospace code font
+        let (web_name, web_pal) = resolve_builtin_palette("chatwork-web-100").unwrap();
+        set_active_theme(&web_name, web_pal);
+        assert!(is_chatwork_web_ui_mode());
+        assert!(is_proportional_ui_font());
+        assert_eq!(active_ui_font(), web_ui_font());
+        assert_eq!(font_bold().family, web_ui_font().family);
+        assert_eq!(font_semibold().family, web_ui_font().family);
+        assert_ne!(font_mono(), web_ui_font());
+
+        // Switching to Chatwork Web Dark 100% keeps Web UI mode active
+        let (web_dark_name, web_dark_pal) = resolve_builtin_palette("chatwork-web-dark-100").unwrap();
+        set_active_theme(&web_dark_name, web_dark_pal);
+        assert!(is_chatwork_web_ui_mode());
+        assert!(is_proportional_ui_font());
+        assert_eq!(active_ui_font(), web_ui_font());
+
+        // Switching to a non-Web built-in disables Web UI mode and restores configured coding font
+        let (tokyo_name, tokyo_pal) = resolve_builtin_palette("tokyo-night").unwrap();
+        set_active_theme(&tokyo_name, tokyo_pal);
+        assert!(!is_chatwork_web_ui_mode());
+        assert!(!is_proportional_ui_font());
+        assert_eq!(active_ui_font(), default_ui_font());
+
+        // Surface styles adapt in Web UI mode without affecting other themes
+        set_active_theme(&web_name, web_pal);
+        let web_iced = iced_theme(false);
+        assert_eq!(
+            sidebar_header_bar(&web_iced).background,
+            Some(Background::Color(web_pal.surface_elevated))
+        );
+        assert_eq!(
+            room_header_bar(&web_iced).background,
+            Some(Background::Color(web_pal.surface_elevated))
+        );
+        assert_eq!(quote_block(&web_iced).background, None);
+
+        // Live-DOM Maruni message_row, sidebar_room_button_styled, hover_action_bar, composer_editor & buttons
+        let msg_idle = message_row(false, false, false)(&web_iced);
+        assert_eq!(msg_idle.background, None);
+        assert_eq!(msg_idle.border.color, Color::TRANSPARENT);
+        assert_eq!(msg_idle.border.width, 1.0);
+        let msg_hover = message_row(false, false, true)(&web_iced);
+        assert_eq!(msg_hover.background, Some(Background::Color(hex(0xFFFFFF))));
+        assert_eq!(msg_hover.border.color, hex(0xCADAF7));
+        let msg_mention_hover = message_row(true, false, true)(&web_iced);
+        assert_eq!(
+            msg_mention_hover.background,
+            Some(Background::Color(hex(0xEFFBF8)))
+        );
+        assert_eq!(msg_mention_hover.border.color, hex(0xCADAF7));
+
+        let active_room = sidebar_room_button_styled(true, false, false)(&web_iced, button::Status::Active);
+        assert_eq!(active_room.background, Some(Background::Color(hex_alpha(0xCCDFF5, 0.5))));
+        assert_eq!(active_room.border.color, hex(0x2E508E));
+        assert_eq!(active_room.border.width, 1.0);
+        assert_eq!(active_room.text_color, hex(0x000000));
+
+        let hover_bar = hover_action_bar(&web_iced);
+        assert_eq!(hover_bar.background, Some(Background::Color(hex(0xFFFFFF))));
+        assert_eq!(hover_bar.border.color, hex(0xCADAF7));
+
+        let ed_focus = composer_editor(&web_iced, text_editor::Status::Focused { is_hovered: false });
+        assert_eq!(ed_focus.border.color, hex(0x2A477F));
+        assert_eq!(ed_focus.border.radius, 2.0.into());
+
+        let sec_btn = secondary_button(&web_iced, button::Status::Active);
+        assert_eq!(sec_btn.background, Some(Background::Color(hex(0xF8FAFC))));
+        assert_eq!(sec_btn.border.color, hex(0x8BA0B9));
+        assert_eq!(sec_btn.border.radius, 2.0.into());
+        assert_eq!(primary_button(&web_iced, button::Status::Active).border.radius, 2.0.into());
+
+        // Non-Web mode preserves classic sidebar_bg and boxed quote_block
+        set_active_theme(&tokyo_name, tokyo_pal);
+        let tokyo_iced = iced_theme(true);
+        assert_eq!(
+            sidebar_header_bar(&tokyo_iced).background,
+            Some(Background::Color(tokyo_pal.sidebar_bg))
+        );
+        assert_eq!(
+            room_header_bar(&tokyo_iced).background,
+            Some(Background::Color(tokyo_pal.timeline_bg))
+        );
+        assert_eq!(
+            quote_block(&tokyo_iced).background,
+            Some(Background::Color(tokyo_pal.quote_bg))
+        );
+
+        reset_active_theme();
+        assert!(!is_chatwork_web_ui_mode());
+    }
+
+    #[test]
+    fn all_ten_resolved_palettes_meet_wcag_aa_contrast() {
+        use crate::domain::themes::builtin_themes;
+
+        let _guard = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let builtins = builtin_themes();
+        assert_eq!(builtins.len(), 12);
+
+        for spec in builtins {
+            let fallback_mode = if spec.is_dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            };
+            let (_id, name, pal) =
+                resolve_theme_palette(spec.id, fallback_mode, spec.is_dark, &[]);
+            set_active_theme(&name, pal);
+            let iced_t = iced_theme(spec.is_dark);
+
+            let pairs: &[(&str, Color, Color)] = &[
+                ("text_primary on timeline_bg", pal.text_primary, pal.timeline_bg),
+                ("text_primary on sidebar_bg", pal.text_primary, pal.sidebar_bg),
+                ("text_primary on surface_elevated", pal.text_primary, pal.surface_elevated),
+                ("text_primary on surface_subtle", pal.text_primary, pal.surface_subtle),
+                ("text_primary on room_info_bg", pal.text_primary, pal.room_info_bg),
+                ("text_secondary on timeline_bg", pal.text_secondary, pal.timeline_bg),
+                ("text_secondary on sidebar_bg", pal.text_secondary, pal.sidebar_bg),
+                ("text_secondary on surface_elevated", pal.text_secondary, pal.surface_elevated),
+                ("text_secondary on surface_subtle", pal.text_secondary, pal.surface_subtle),
+                ("text_secondary on room_info_bg", pal.text_secondary, pal.room_info_bg),
+                ("text_muted on timeline_bg", pal.text_muted, pal.timeline_bg),
+                ("text_muted on sidebar_bg", pal.text_muted, pal.sidebar_bg),
+                ("text_muted on surface_elevated", pal.text_muted, pal.surface_elevated),
+                ("text_muted on surface_subtle", pal.text_muted, pal.surface_subtle),
+                ("text_muted on room_info_bg", pal.text_muted, pal.room_info_bg),
+                ("header_text on header_bg", pal.header_text, pal.header_bg),
+                ("header_text on header_input_bg", pal.header_text, pal.header_input_bg),
+                ("header_text_muted on header_bg", pal.header_text_muted, pal.header_bg),
+                ("header_text_muted on header_input_bg", pal.header_text_muted, pal.header_input_bg),
+                ("text_on_accent on accent_primary", pal.text_on_accent, pal.accent_primary),
+                ("text_on_accent on accent_hover", pal.text_on_accent, pal.accent_hover),
+                (
+                    "readable_accent_fg on timeline_bg",
+                    readable_accent_fg(&pal, pal.timeline_bg),
+                    pal.timeline_bg,
+                ),
+                (
+                    "readable_accent_fg on surface_elevated",
+                    readable_accent_fg(&pal, pal.surface_elevated),
+                    pal.surface_elevated,
+                ),
+                (
+                    "readable_accent_fg on accent_soft",
+                    readable_accent_fg(&pal, pal.accent_soft),
+                    pal.accent_soft,
+                ),
+                (
+                    "readable_accent_fg on reaction_active_bg",
+                    readable_accent_fg(&pal, pal.reaction_active_bg),
+                    pal.reaction_active_bg,
+                ),
+                ("tag_to_fg on tag_to_bg", pal.tag_to_fg, pal.tag_to_bg),
+                ("tag_reply_fg on tag_reply_bg", pal.tag_reply_fg, pal.tag_reply_bg),
+                ("danger on timeline_bg", pal.danger, pal.timeline_bg),
+                ("danger on danger_soft", pal.danger, pal.danger_soft),
+                ("warning on timeline_bg", pal.warning, pal.timeline_bg),
+                ("success on timeline_bg", pal.success, pal.timeline_bg),
+            ];
+
+            for &(label, fg, bg) in pairs {
+                let ratio = contrast_ratio(color_to_rgba(fg), color_to_rgba(bg));
+                assert!(
+                    ratio >= 4.5,
+                    "theme '{}' failed WCAG AA ({ratio:.2} < 4.5) for {label}",
+                    spec.id
+                );
+            }
+
+            // Effortless readability (>= 5.0:1) of text_primary across ALL 10 tinted card surfaces
+            let tinted_surfaces: &[(&str, Color)] = &[
+                ("sidebar_item_active", pal.sidebar_item_active),
+                ("accent_soft", pal.accent_soft),
+                ("timeline_mention_bg", pal.timeline_mention_bg),
+                ("timeline_highlight_bg", pal.timeline_highlight_bg),
+                ("edit_banner_bg", pal.edit_banner_bg),
+                ("translation_bg", pal.translation_bg),
+                ("code_bg", pal.code_bg),
+                ("quote_bg", pal.quote_bg),
+                ("info_box_bg", pal.info_box_bg),
+                ("info_title_bg", pal.info_title_bg),
+            ];
+            for &(surf_label, bg) in tinted_surfaces {
+                let ratio = contrast_ratio(color_to_rgba(pal.text_primary), color_to_rgba(bg));
+                assert!(
+                    ratio >= 5.0,
+                    "theme '{}' failed tinted-surface readability ({ratio:.2} < 5.0) for text_primary on {surf_label}",
+                    spec.id
+                );
+            }
+
+            // Dynamic contrast_text_for on badge & danger surfaces must also exceed WCAG AA 4.5:1
+            for &(label, bg) in &[
+                ("badge_unread", pal.badge_unread),
+                ("badge_mention", pal.badge_mention),
+                ("danger", pal.danger),
+                ("accent_primary", pal.accent_primary),
+            ] {
+                let fg = contrast_text_for(bg);
+                let ratio = contrast_ratio(color_to_rgba(fg), color_to_rgba(bg));
+                assert!(
+                    ratio >= 4.5,
+                    "theme '{}' failed contrast_text_for WCAG AA ({ratio:.2} < 4.5) on {label}",
+                    spec.id
+                );
+            }
+
+            // Audit every container & button widget style closure directly against >= 4.5:1 AA
+            let container_checks: &[(&str, container::Style)] = &[
+                ("muted_badge", muted_badge(&iced_t)),
+                ("date_divider_pill", date_divider_pill(&iced_t)),
+                ("edit_banner", edit_banner(&iced_t)),
+                ("danger_banner", danger_banner(&iced_t)),
+                ("ai_badge", ai_badge(&iced_t)),
+                ("translation_box", translation_box(&iced_t)),
+                ("tooltip_box", tooltip_box(&iced_t)),
+                ("unread_badge", unread_badge(&iced_t)),
+                ("mention_badge", mention_badge(&iced_t)),
+            ];
+            for (label, st) in container_checks {
+                if let (Some(Background::Color(bg)), Some(fg)) = (st.background, st.text_color) {
+                    let ratio = contrast_ratio(color_to_rgba(fg), color_to_rgba(bg));
+                    assert!(
+                        ratio >= 4.5,
+                        "theme '{}' failed container style WCAG AA ({ratio:.2} < 4.5) on {label}",
+                        spec.id
+                    );
+                }
+            }
+
+            let button_checks: &[(&str, button::Style, Color)] = &[
+                (
+                    "primary_button(Active)",
+                    primary_button(&iced_t, button::Status::Active),
+                    pal.timeline_bg,
+                ),
+                (
+                    "primary_button(Hovered)",
+                    primary_button(&iced_t, button::Status::Hovered),
+                    pal.timeline_bg,
+                ),
+                (
+                    "filter_pill_button(true)",
+                    filter_pill_button(true)(&iced_t, button::Status::Active),
+                    pal.sidebar_bg,
+                ),
+                (
+                    "filter_pill_button(false)",
+                    filter_pill_button(false)(&iced_t, button::Status::Active),
+                    pal.sidebar_bg,
+                ),
+                (
+                    "toolbar_button(true)",
+                    toolbar_button(true)(&iced_t, button::Status::Active),
+                    pal.timeline_bg,
+                ),
+                (
+                    "reaction_pill_button(true)",
+                    reaction_pill_button(true)(&iced_t, button::Status::Active),
+                    pal.timeline_bg,
+                ),
+                (
+                    "reaction_pill_button(false)",
+                    reaction_pill_button(false)(&iced_t, button::Status::Active),
+                    pal.timeline_bg,
+                ),
+                (
+                    "link_button(Active)",
+                    link_button(&iced_t, button::Status::Active),
+                    pal.timeline_bg,
+                ),
+                (
+                    "link_button(Hovered)",
+                    link_button(&iced_t, button::Status::Hovered),
+                    pal.timeline_bg,
+                ),
+            ];
+            for (label, st, fallback_bg) in button_checks {
+                let bg = match st.background {
+                    Some(Background::Color(c)) => c,
+                    _ => *fallback_bg,
+                };
+                let ratio = contrast_ratio(color_to_rgba(st.text_color), color_to_rgba(bg));
+                assert!(
+                    ratio >= 4.5,
+                    "theme '{}' failed button style WCAG AA ({ratio:.2} < 4.5) on {label}",
+                    spec.id
+                );
+            }
+        }
+        reset_active_theme();
+    }
+
+    #[test]
+    fn toast_colors_and_styles_meet_high_contrast_across_all_12_themes() {
+        use crate::domain::themes::builtin_themes;
+
+        let _guard = RUNTIME_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let builtins = builtin_themes();
+        assert_eq!(builtins.len(), 12);
+
+        for spec in builtins {
+            let fallback_mode = if spec.is_dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            };
+            let (_id, name, pal) =
+                resolve_theme_palette(spec.id, fallback_mode, spec.is_dark, &[]);
+            set_active_theme(&name, pal);
+            let iced_t = iced_theme(spec.is_dark);
+
+            for is_error in [false, true] {
+                let (bg, text_fg, close_fg) = toast_colors(&pal, is_error);
+                let text_ratio = contrast_ratio(color_to_rgba(bg), color_to_rgba(text_fg));
+                let close_ratio = contrast_ratio(color_to_rgba(bg), color_to_rgba(close_fg));
+                assert!(
+                    text_ratio >= 5.5,
+                    "theme '{}' (is_error={is_error}) toast text contrast {text_ratio:.2} < 5.5",
+                    spec.id
+                );
+                assert!(
+                    close_ratio >= 4.5,
+                    "theme '{}' (is_error={is_error}) toast close contrast {close_ratio:.2} < 4.5",
+                    spec.id
+                );
+
+                let card_st = toast_card(is_error)(&iced_t);
+                assert_eq!(card_st.background, Some(Background::Color(bg)));
+                assert_eq!(card_st.text_color, Some(text_fg));
+                assert_eq!(card_st.border.width, 1.0);
+
+                let btn_idle = toast_close_button(is_error)(&iced_t, button::Status::Active);
+                assert_eq!(btn_idle.text_color, close_fg);
+                let btn_hover = toast_close_button(is_error)(&iced_t, button::Status::Hovered);
+                assert_eq!(btn_hover.text_color, Color::WHITE);
+                assert!(btn_hover.background.is_some());
+            }
+        }
+        reset_active_theme();
     }
 }

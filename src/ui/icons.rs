@@ -67,6 +67,16 @@ pub fn icon<'a>(handle: svg::Handle, size: f32, color: Color) -> iced::widget::S
         .style(theme::svg_colored(color))
 }
 
+/// Renders a monochrome UI icon tinted with `color` at `size x size`, rotated by `rotation`.
+pub fn icon_rotated<'a>(
+    handle: svg::Handle,
+    size: f32,
+    color: Color,
+    rotation: iced::Radians,
+) -> iced::widget::Svg<'a> {
+    icon(handle, size, color).rotation(rotation)
+}
+
 // =============================================================================
 // Inline Monochrome SVG Icon Macro & Definitions
 // =============================================================================

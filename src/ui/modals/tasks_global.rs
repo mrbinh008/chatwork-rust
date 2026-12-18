@@ -2157,19 +2157,21 @@ fn avatar_widget<'a>(
             .width(Length::Fixed(size))
             .height(Length::Fixed(size))
             .content_fit(ContentFit::Cover)
-            .border_radius(size / 2.0)
+            .filter_method(image::FilterMethod::Linear)
             .into()
     } else {
+        let bg = theme::avatar_color(id);
         container(
             text(theme::initials(name))
                 .size((size * 0.42).max(9.0))
-                .font(theme::font_bold()),
+                .font(theme::font_bold())
+                .color(theme::contrast_text_for(bg)),
         )
         .width(Length::Fixed(size))
         .height(Length::Fixed(size))
         .center_x(Length::Fixed(size))
         .center_y(Length::Fixed(size))
-        .style(theme::avatar_circle(theme::avatar_color(id)))
+        .style(theme::avatar_circle(bg))
         .into()
     }
 }

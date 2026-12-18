@@ -11,7 +11,7 @@
 //!    crimson `Past` pill, rectangular Done/Reopen button, and Jump/Delete actions
 //! 4. Quick Files section (up to 6 recent files with preview/download) + "Mở Quản lý file"
 //! 5. Room Members list with accent-insensitive search, Admin / Member / Read-only badges,
-//!    and click-to-open-DM
+//!    and click-to-open Member Action & Profile dialog
 
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use iced::alignment;
@@ -40,28 +40,178 @@ use crate::ui::state::{
 };
 use crate::ui::theme::{self, ChatworkPalette};
 
+/// Authentic Chatwork Web (`www.chatwork.com` Maruni UI) tokens for the Right Room Info column.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RightColumnWebPalette {
+    column_bg: Color,
+    section_header_ink: Color,
+    card_bg: Color,
+    card_border: Color,
+    my_task_bg: Color,
+    my_task_border: Color,
+    my_task_divider: Color,
+    done_task_bg: Color,
+    done_task_border: Color,
+    done_btn_bg: Color,
+    done_btn_hover_bg: Color,
+    done_btn_border: Color,
+    done_btn_hover_border: Color,
+    row_hairline: Color,
+}
+
+fn right_column_web_palette(is_dark: bool) -> RightColumnWebPalette {
+    if is_dark {
+        RightColumnWebPalette {
+            column_bg: theme::hex(0x0D1723),
+            section_header_ink: theme::hex(0x86A9BB),
+            card_bg: theme::hex(0x182D46),
+            card_border: theme::hex(0x203650),
+            my_task_bg: theme::hex(0x013738),
+            my_task_border: theme::hex(0x00856A),
+            my_task_divider: theme::hex(0x0E524F),
+            done_task_bg: theme::hex(0x111F30),
+            done_task_border: theme::hex(0x203650),
+            done_btn_bg: theme::hex(0x182D46),
+            done_btn_hover_bg: theme::hex(0x1F3552),
+            done_btn_border: theme::hex(0x36506E),
+            done_btn_hover_border: theme::hex(0x78A7FF),
+            row_hairline: theme::hex(0x203650),
+        }
+    } else {
+        RightColumnWebPalette {
+            column_bg: theme::hex(0xEBEFF4),
+            section_header_ink: theme::hex(0x436475),
+            card_bg: theme::hex(0xFFFFFF),
+            card_border: theme::hex(0xD2DBE5),
+            my_task_bg: theme::hex(0xE4F6F3),
+            my_task_border: theme::hex(0x57CAB3),
+            my_task_divider: theme::hex(0xB8E4DC),
+            done_task_bg: theme::hex(0xEBEFF4),
+            done_task_border: theme::hex(0xD2DBE5),
+            done_btn_bg: theme::hex(0xF8FAFC),
+            done_btn_hover_bg: theme::hex(0xFFFFFF),
+            done_btn_border: theme::hex(0x8BA0B9),
+            done_btn_hover_border: theme::hex(0x2A477F),
+            row_hairline: theme::hex(0xEBEFF4),
+        }
+    }
+}
+
+fn web_framed_card_style(
+    rp: RightColumnWebPalette,
+    text_color: Color,
+) -> impl Fn(&Theme) -> container::Style {
+    move |_theme: &Theme| container::Style {
+        background: Some(Background::Color(rp.card_bg)),
+        text_color: Some(text_color),
+        border: Border {
+            color: rp.card_border,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        snap: true,
+        ..container::Style::default()
+    }
+}
+
+fn web_count_badge_style(rp: RightColumnWebPalette) -> impl Fn(&Theme) -> container::Style {
+    move |_theme: &Theme| container::Style {
+        background: Some(Background::Color(rp.card_bg)),
+        text_color: Some(rp.section_header_ink),
+        border: Border {
+            color: rp.card_border,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        snap: true,
+        ..container::Style::default()
+    }
+}
+
+fn web_bordered_action_button_style(
+    rp: RightColumnWebPalette,
+    text_color: Color,
+) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_theme: &Theme, status: button::Status| {
+        let (bg, border_c) = match status {
+            button::Status::Hovered | button::Status::Pressed => {
+                (rp.done_btn_hover_bg, rp.done_btn_hover_border)
+            }
+            _ => (rp.done_btn_bg, rp.done_btn_border),
+        };
+        button::Style {
+            background: Some(Background::Color(bg)),
+            text_color,
+            border: Border {
+                color: border_c,
+                width: 1.0,
+                radius: 4.0.into(),
+            },
+            snap: true,
+            ..button::Style::default()
+        }
+    }
+}
+
+fn wrap_room_info_column<'a>(
+    content: Element<'a, UiMessage>,
+    panel_width: f32,
+    web_ui: bool,
+    p: &ChatworkPalette,
+) -> Element<'a, UiMessage> {
+    if web_ui {
+        let rp = right_column_web_palette(p.is_dark);
+        let col_bg = rp.column_bg;
+        let fg = p.text_primary;
+        // Live www.chatwork.com separates #F8FAFC timeline from #EBEFF4 right column purely
+        // via clean tonal contrast (no harsh 1px vertical divider line).
+        container(content)
+            .width(Length::Fixed(panel_width))
+            .height(Length::Fill)
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(Background::Color(col_bg)),
+                text_color: Some(fg),
+                border: Border::default(),
+                snap: true,
+                ..container::Style::default()
+            })
+            .into()
+    } else {
+        container(content)
+            .width(Length::Fixed(panel_width))
+            .height(Length::Fill)
+            .style(theme::room_info_panel)
+            .into()
+    }
+}
+
 /// Render the collapsible right-hand Room Info panel.
 pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
     let p = theme::palette(state.is_dark());
+    let web_ui = theme::is_chatwork_web_ui_mode();
     let lang = resolved_lang(state);
     let s = strings(lang);
 
     let panel_width = state.effective_right_panel_width().max(210.0);
 
     let Some(room) = state.active_room() else {
-        return container(
+        let empty = container(
             text(s.select_room_prompt)
-                .size(12.5)
-                .color(p.text_muted)
+                .size(13.0)
+                .color(if web_ui {
+                    right_column_web_palette(p.is_dark).section_header_ink
+                } else {
+                    p.text_muted
+                })
                 .shaping(text::Shaping::Advanced),
         )
-        .width(Length::Fixed(panel_width))
+        .width(Length::Fill)
         .height(Length::Fill)
-        .center_x(Length::Fixed(panel_width))
+        .center_x(Length::Fill)
         .center_y(Length::Fill)
         .padding(16)
-        .style(theme::room_info_panel)
         .into();
+        return wrap_room_info_column(empty, panel_width, web_ui, &p);
     };
 
     let mut sections = column![].spacing(0.0).width(Length::Fill);
@@ -75,46 +225,43 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
                 .quick_leave);
     if show_quick_leave {
         sections = sections
-            .push(render_quick_leave_section(state, &p, lang))
+            .push(render_quick_leave_section(state, &p, lang, web_ui))
             .push(rule::horizontal(1).style(theme::subtle_rule));
     }
 
     // 1b. Trợ lý AI (Chatwork AI-style assistant) when enabled in settings
     if state.config.ai.enabled {
         sections = sections
-            .push(render_ai_assistant_section(state, &p, lang))
+            .push(render_ai_assistant_section(state, &p, lang, web_ui))
             .push(rule::horizontal(1).style(theme::subtle_rule));
     }
 
     // 2. Room Description (BBCode display + inline edit mode with THK Formatting Toolbar)
     sections = sections
-        .push(render_description_section(state, &p, lang, room))
+        .push(render_description_section(state, &p, lang, room, web_ui))
         .push(rule::horizontal(1).style(theme::subtle_rule));
 
     // 3. Room Tasks
     sections = sections
-        .push(render_tasks_section(state, &p, lang, room))
+        .push(render_tasks_section(state, &p, lang, room, web_ui))
         .push(rule::horizontal(1).style(theme::subtle_rule));
 
     // 4. Quick Files + "Mở Quản lý file"
     sections = sections
-        .push(render_files_section(state, &p, lang, room))
+        .push(render_files_section(state, &p, lang, room, web_ui))
         .push(rule::horizontal(1).style(theme::subtle_rule));
 
     // 5. Room Members
-    sections = sections.push(render_members_section(state, &p, lang, room));
+    sections = sections.push(render_members_section(state, &p, lang, room, web_ui));
 
     let body = scrollable(sections)
         .width(Length::Fill)
         .height(Length::Fill)
         .direction(theme::thin_scrollbar())
-        .style(theme::thin_scrollable);
+        .style(theme::thin_scrollable)
+        .into();
 
-    container(body)
-        .width(Length::Fixed(panel_width))
-        .height(Length::Fill)
-        .style(theme::room_info_panel)
-        .into()
+    wrap_room_info_column(body, panel_width, web_ui, &p)
 }
 
 // =============================================================================
@@ -125,8 +272,10 @@ fn render_quick_leave_section<'a>(
     state: &'a NativeAppState,
     p: &ChatworkPalette,
     lang: Language,
+    web_ui: bool,
 ) -> Element<'a, UiMessage> {
     let s = strings(lang);
+    let rp = right_column_web_palette(p.is_dark);
     let shortcuts = ShortcutMap::from_legacy_map(&state.config.custom_shortcuts);
     let leave_combo = state
         .config
@@ -142,13 +291,17 @@ fn render_quick_leave_section<'a>(
         .unwrap_or_else(|| shortcuts.get(ShortcutAction::Leave))
         .format_for_current_os();
 
-    let header = row![
-        text(s.quick_leave_title)
-            .size(11.0)
-            .font(theme::font_bold())
-            .color(p.tag_to_fg)
-            .shaping(text::Shaping::Advanced),
-        space::horizontal(),
+    let shortcut_pill: Element<'a, UiMessage> = if web_ui {
+        container(
+            text(leave_combo)
+                .size(10.0)
+                .font(theme::font_mono())
+                .color(rp.section_header_ink),
+        )
+        .padding([1, 5])
+        .style(web_count_badge_style(rp))
+        .into()
+    } else {
         container(
             text(leave_combo)
                 .size(10.0)
@@ -156,22 +309,39 @@ fn render_quick_leave_section<'a>(
                 .color(p.text_secondary),
         )
         .padding([1, 5])
-        .style(theme::muted_badge),
+        .style(theme::muted_badge)
+        .into()
+    };
+
+    let header = row![
+        text(s.quick_leave_title)
+            .size(if web_ui { 12.0 } else { 11.0 })
+            .font(if web_ui {
+                theme::font_semibold()
+            } else {
+                theme::font_bold()
+            })
+            .color(p.tag_to_fg)
+            .shaping(text::Shaping::Advanced),
+        space::horizontal(),
+        shortcut_pill,
     ]
     .spacing(6.0)
     .align_y(alignment::Vertical::Center);
 
     let success_color = p.success;
+    let success_fg = theme::contrast_text_for(success_color);
+    let btn_radius = if web_ui { 4.0 } else { 6.0 };
     let action_btn = button(
         row![
-            icons::icon(icons::leave(), 15.0, Color::WHITE),
+            icons::icon(icons::leave(), 15.0, success_fg),
             text(s.quick_leave_button)
-                .size(12.5)
+                .size(13.0)
                 .font(theme::font_semibold())
-                .color(Color::WHITE)
+                .color(success_fg)
                 .shaping(text::Shaping::Advanced),
             space::horizontal(),
-            icons::icon(icons::external_link(), 13.0, Color::WHITE),
+            icons::icon(icons::external_link(), 13.0, success_fg),
         ]
         .spacing(8.0)
         .align_y(alignment::Vertical::Center)
@@ -191,11 +361,11 @@ fn render_quick_leave_section<'a>(
         };
         button::Style {
             background: Some(Background::Color(bg)),
-            text_color: Color::WHITE,
+            text_color: theme::contrast_text_for(bg),
             border: Border {
                 color: Color::TRANSPARENT,
                 width: 0.0,
-                radius: 6.0.into(),
+                radius: btn_radius.into(),
             },
             ..button::Style::default()
         }
@@ -207,22 +377,48 @@ fn render_quick_leave_section<'a>(
         action_btn,
         text(s.quick_leave_hint)
             .size(11.0)
-            .color(p.text_secondary)
+            .color(if web_ui {
+                rp.section_header_ink
+            } else {
+                p.text_secondary
+            })
             .wrapping(text::Wrapping::WordOrGlyph)
             .shaping(text::Shaping::Advanced),
     ]
     .spacing(6.0)
     .width(Length::Fill);
 
-    container(
+    let card: Element<'a, UiMessage> = if web_ui {
+        let ql_bg = p.quick_leave_bg;
+        let ql_border = p.quick_leave_border;
+        let ql_fg = p.text_primary;
         container(card_inner)
             .width(Length::Fill)
             .padding([10, 10])
-            .style(theme::quick_leave_card),
-    )
-    .width(Length::Fill)
-    .padding([10, 12])
-    .into()
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(Background::Color(ql_bg)),
+                text_color: Some(ql_fg),
+                border: Border {
+                    color: ql_border,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                snap: true,
+                ..container::Style::default()
+            })
+            .into()
+    } else {
+        container(card_inner)
+            .width(Length::Fill)
+            .padding([10, 10])
+            .style(theme::quick_leave_card)
+            .into()
+    };
+
+    container(card)
+        .width(Length::Fill)
+        .padding([10, 12])
+        .into()
 }
 
 // =============================================================================
@@ -392,8 +588,10 @@ fn render_ai_assistant_section<'a>(
     state: &'a NativeAppState,
     p: &ChatworkPalette,
     lang: Language,
+    web_ui: bool,
 ) -> Element<'a, UiMessage> {
     let is_open = state.room_info.ai_section_open;
+    let rp = right_column_web_palette(p.is_dark);
     let chevron = if is_open {
         icons::chevron_down()
     } else {
@@ -412,14 +610,31 @@ fn render_ai_assistant_section<'a>(
         Language::En => "AI Assistant",
     };
 
+    let header_chevron_ink = if web_ui {
+        rp.section_header_ink
+    } else {
+        p.text_secondary
+    };
+    let header_title_ink = if web_ui {
+        rp.section_header_ink
+    } else {
+        p.text_primary
+    };
+    let header_title_size = if web_ui { 12.0 } else { 14.0 };
+    let header_title_font = if web_ui {
+        theme::font_semibold()
+    } else {
+        theme::font_bold()
+    };
+
     let toggle_header = button(
         row![
-            icons::icon(chevron, 12.0, p.text_secondary),
-            icons::icon(icons::sparkles(), 14.5, ai_accent),
+            icons::icon(chevron, 12.0, header_chevron_ink),
+            icons::icon(icons::sparkles(), if web_ui { 13.0 } else { 14.5 }, ai_accent),
             text(section_title)
-                .size(13.5)
-                .font(theme::font_bold())
-                .color(p.text_primary)
+                .size(header_title_size)
+                .font(header_title_font)
+                .color(header_title_ink)
                 .wrapping(text::Wrapping::None)
                 .shaping(text::Shaping::Advanced),
         ]
@@ -483,13 +698,19 @@ fn render_ai_assistant_section<'a>(
             .into()
     };
 
-    let model_pill = styled_tooltip(
+    let model_pill_box: Element<'a, UiMessage> = if web_ui {
+        container(badge_content)
+            .padding([2, 6])
+            .style(web_count_badge_style(rp))
+            .into()
+    } else {
         container(badge_content)
             .padding([2, 7])
-            .style(theme::ai_badge),
-        model_tip,
-        tooltip::Position::Left,
-    );
+            .style(theme::ai_badge)
+            .into()
+    };
+
+    let model_pill = styled_tooltip(model_pill_box, model_tip, tooltip::Position::Left);
 
     let header_row = row![toggle_header, space::horizontal(), model_pill]
         .spacing(4.0)
@@ -516,36 +737,49 @@ fn render_ai_assistant_section<'a>(
                 icons::key()
             };
 
-            let setup_card = container(
-                column![
-                    text(unconfigured_msg)
-                        .size(11.5)
-                        .line_height(1.42)
-                        .color(p.text_secondary)
-                        .wrapping(text::Wrapping::WordOrGlyph)
-                        .shaping(text::Shaping::Advanced),
-                    button(
-                        row![
-                            icons::icon(config_icon, 13.0, p.text_on_accent),
-                            text(config_btn_label)
-                                .size(11.5)
-                                .font(theme::font_semibold())
-                                .color(p.text_on_accent)
-                                .shaping(text::Shaping::Advanced),
-                        ]
-                        .spacing(6.0)
-                        .align_y(alignment::Vertical::Center),
-                    )
-                    .padding([5, 10])
-                    .style(theme::primary_button)
-                    .on_press(UiMessage::OpenSettingsModal(SettingsTab::Ai)),
-                ]
-                .spacing(8.0)
-                .width(Length::Fill),
-            )
-            .width(Length::Fill)
-            .padding([10, 10])
-            .style(theme::ai_card);
+            let setup_inner = column![
+                text(unconfigured_msg)
+                    .size(12.0)
+                    .line_height(1.42)
+                    .color(if web_ui {
+                        rp.section_header_ink
+                    } else {
+                        p.text_secondary
+                    })
+                    .wrapping(text::Wrapping::WordOrGlyph)
+                    .shaping(text::Shaping::Advanced),
+                button(
+                    row![
+                        icons::icon(config_icon, 13.0, p.text_on_accent),
+                        text(config_btn_label)
+                            .size(12.0)
+                            .font(theme::font_semibold())
+                            .color(p.text_on_accent)
+                            .shaping(text::Shaping::Advanced),
+                    ]
+                    .spacing(6.0)
+                    .align_y(alignment::Vertical::Center),
+                )
+                .padding([5, 10])
+                .style(theme::primary_button)
+                .on_press(UiMessage::OpenSettingsModal(SettingsTab::Ai)),
+            ]
+            .spacing(8.0)
+            .width(Length::Fill);
+
+            let setup_card: Element<'a, UiMessage> = if web_ui {
+                container(setup_inner)
+                    .width(Length::Fill)
+                    .padding([10, 10])
+                    .style(web_framed_card_style(rp, p.text_primary))
+                    .into()
+            } else {
+                container(setup_inner)
+                    .width(Length::Fill)
+                    .padding([10, 10])
+                    .style(theme::ai_card)
+                    .into()
+            };
 
             col = col.push(setup_card);
         } else {
@@ -564,9 +798,9 @@ fn render_ai_assistant_section<'a>(
             let mut sum_btn = button(
                 container(
                     row![
-                        icons::icon(icons::sparkles(), 13.5, ai_accent),
+                        icons::icon(icons::sparkles(), 14.0, ai_accent),
                         text(sum_label)
-                            .size(11.5)
+                            .size(12.0)
                             .font(theme::font_semibold())
                             .color(p.text_primary)
                             .wrapping(text::Wrapping::None)
@@ -593,7 +827,7 @@ fn render_ai_assistant_section<'a>(
                     row![
                         icons::icon(
                             icons::edit_pencil(),
-                            13.5,
+                            14.0,
                             if draft_active {
                                 p.accent_primary
                             } else {
@@ -601,7 +835,7 @@ fn render_ai_assistant_section<'a>(
                             },
                         ),
                         text(draft_label)
-                            .size(11.5)
+                            .size(12.0)
                             .font(theme::font_semibold())
                             .color(if draft_active {
                                 p.accent_primary
@@ -677,7 +911,7 @@ fn render_ai_assistant_section<'a>(
                         row![
                             icons::icon(icons::sparkles(), 13.0, p.text_on_accent),
                             text(gen_label)
-                                .size(11.5)
+                                .size(12.0)
                                 .font(theme::font_semibold())
                                 .color(p.text_on_accent)
                                 .shaping(text::Shaping::Advanced),
@@ -696,21 +930,30 @@ fn render_ai_assistant_section<'a>(
                     gen_btn = gen_btn.on_press(UiMessage::AiRunDraftMessage);
                 }
 
-                let draft_card = container(
-                    column![
-                        row(tone_chips)
-                            .spacing(4.0)
-                            .wrap()
-                            .vertical_spacing(4.0),
-                        prompt_input,
-                        gen_btn,
-                    ]
-                    .spacing(7.0)
-                    .width(Length::Fill),
-                )
-                .width(Length::Fill)
-                .padding([8, 9])
-                .style(theme::ai_card);
+                let draft_inner = column![
+                    row(tone_chips)
+                        .spacing(4.0)
+                        .wrap()
+                        .vertical_spacing(4.0),
+                    prompt_input,
+                    gen_btn,
+                ]
+                .spacing(7.0)
+                .width(Length::Fill);
+
+                let draft_card: Element<'a, UiMessage> = if web_ui {
+                    container(draft_inner)
+                        .width(Length::Fill)
+                        .padding([8, 9])
+                        .style(web_framed_card_style(rp, p.text_primary))
+                        .into()
+                } else {
+                    container(draft_inner)
+                        .width(Length::Fill)
+                        .padding([8, 9])
+                        .style(theme::ai_card)
+                        .into()
+                };
 
                 col = col.push(draft_card);
             }
@@ -727,25 +970,37 @@ fn render_ai_assistant_section<'a>(
                 } else {
                     state.ai.active_label.clone()
                 };
-                col = col.push(
-                    container(
-                        row![
-                            icons::icon(icons::sparkles(), 13.5, ai_accent),
-                            text(loading_text)
-                                .size(11.5)
-                                .font(theme::font_semibold())
-                                .color(ai_accent)
-                                .wrapping(text::Wrapping::WordOrGlyph)
-                                .shaping(text::Shaping::Advanced),
-                        ]
-                        .spacing(6.0)
-                        .align_y(alignment::Vertical::Center)
-                        .width(Length::Fill),
-                    )
-                    .width(Length::Fill)
-                    .padding([7, 9])
-                    .style(theme::ai_card),
-                );
+                let loading_row = row![
+                    icons::icon_rotated(
+                        icons::refresh(),
+                        14.0,
+                        ai_accent,
+                        state.animation_spin_radians(),
+                    ),
+                    text(loading_text)
+                        .size(12.0)
+                        .font(theme::font_semibold())
+                        .color(ai_accent)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .shaping(text::Shaping::Advanced),
+                ]
+                .spacing(6.0)
+                .align_y(alignment::Vertical::Center)
+                .width(Length::Fill);
+                let loading_banner: Element<'a, UiMessage> = if web_ui {
+                    container(loading_row)
+                        .width(Length::Fill)
+                        .padding([7, 9])
+                        .style(web_framed_card_style(rp, p.text_primary))
+                        .into()
+                } else {
+                    container(loading_row)
+                        .width(Length::Fill)
+                        .padding([7, 9])
+                        .style(theme::ai_card)
+                        .into()
+                };
+                col = col.push(loading_banner);
             }
 
             // Error banner with quick link to AI Settings
@@ -756,6 +1011,7 @@ fn render_ai_assistant_section<'a>(
                     a: 0.35,
                     ..p.danger
                 };
+                let err_radius = if web_ui { 4.0 } else { 6.0 };
                 let settings_btn_label = match lang {
                     Language::Vi => "Cài đặt AI",
                     Language::Ja => "AI設定",
@@ -767,7 +1023,7 @@ fn render_ai_assistant_section<'a>(
                             row![
                                 icons::icon(icons::alert(), 13.0, err_fg),
                                 text(err.clone())
-                                    .size(11.5)
+                                    .size(12.0)
                                     .line_height(1.4)
                                     .color(err_fg)
                                     .wrapping(text::Wrapping::WordOrGlyph)
@@ -798,7 +1054,7 @@ fn render_ai_assistant_section<'a>(
                         border: Border {
                             color: err_border,
                             width: 1.0,
-                            radius: 6.0.into(),
+                            radius: err_radius.into(),
                         },
                         ..container::Style::default()
                     }),
@@ -881,38 +1137,51 @@ fn render_ai_assistant_section<'a>(
                     .into(),
                 );
 
-                let result_card = container(
-                    column![
-                        res_header,
-                        text(meta_line)
-                            .size(10.5)
-                            .color(p.text_muted)
-                            .wrapping(text::Wrapping::WordOrGlyph)
-                            .shaping(text::Shaping::Advanced),
-                        rule::horizontal(1).style(theme::subtle_rule),
-                        text(res.content.clone())
-                            .size(12.0)
-                            .line_height(1.45)
-                            .color(p.text_primary)
-                            .wrapping(text::Wrapping::WordOrGlyph)
-                            .shaping(text::Shaping::Advanced),
-                        row(action_btns)
-                            .spacing(6.0)
-                            .align_y(alignment::Vertical::Center)
-                            .wrap()
-                            .vertical_spacing(5.0),
-                    ]
-                    .spacing(6.0)
-                    .width(Length::Fill),
-                )
-                .width(Length::Fill)
-                .padding([9, 10])
-                .style(theme::ai_card);
+                let result_inner = column![
+                    res_header,
+                    text(meta_line)
+                        .size(if web_ui { 11.0 } else { 10.5 })
+                        .color(if web_ui {
+                            rp.section_header_ink
+                        } else {
+                            p.text_muted
+                        })
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .shaping(text::Shaping::Advanced),
+                    rule::horizontal(1).style(theme::subtle_rule),
+                    text(res.content.clone())
+                        .size(if web_ui { 13.0 } else { 12.0 })
+                        .line_height(1.45)
+                        .color(p.text_primary)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .shaping(text::Shaping::Advanced),
+                    row(action_btns)
+                        .spacing(6.0)
+                        .align_y(alignment::Vertical::Center)
+                        .wrap()
+                        .vertical_spacing(5.0),
+                ]
+                .spacing(6.0)
+                .width(Length::Fill);
+
+                let result_card: Element<'a, UiMessage> = if web_ui {
+                    container(result_inner)
+                        .width(Length::Fill)
+                        .padding([10, 11])
+                        .style(web_framed_card_style(rp, p.text_primary))
+                        .into()
+                } else {
+                    container(result_inner)
+                        .width(Length::Fill)
+                        .padding([9, 10])
+                        .style(theme::ai_card)
+                        .into()
+                };
 
                 col = col.push(result_card);
             }
 
-            // Recent Results Accordion
+            // Recent Results Accordion + Clear All / Per-Item Delete History Controls
             if !state.ai.recent_results.is_empty() {
                 let rec_count = state.ai.recent_results.len();
                 let rec_label = match lang {
@@ -920,43 +1189,91 @@ fn render_ai_assistant_section<'a>(
                     Language::Ja => format!("最近の結果 ({rec_count})"),
                     Language::En => format!("Recent results ({rec_count})"),
                 };
+                let clear_history_label = match lang {
+                    Language::Vi => "Xóa lịch sử",
+                    Language::Ja => "履歴を削除",
+                    Language::En => "Clear history",
+                };
+                let clear_history_tip = match lang {
+                    Language::Vi => "Xóa toàn bộ lịch sử kết quả AI",
+                    Language::Ja => "AIの結果履歴をすべて削除",
+                    Language::En => "Clear all AI result history",
+                };
                 let rec_chevron = if state.room_info.ai_show_recent {
                     icons::chevron_down()
                 } else {
                     icons::chevron_right()
                 };
+                let rec_header_ink = if web_ui {
+                    rp.section_header_ink
+                } else {
+                    p.text_secondary
+                };
 
-                col = col.push(
+                let rec_toggle_btn = button(
+                    row![
+                        icons::icon(rec_chevron, 12.0, rec_header_ink),
+                        text(rec_label)
+                            .size(12.0)
+                            .font(theme::font_semibold())
+                            .color(rec_header_ink)
+                            .wrapping(text::Wrapping::None)
+                            .shaping(text::Shaping::Advanced),
+                    ]
+                    .spacing(5.0)
+                    .align_y(alignment::Vertical::Center),
+                )
+                .padding([3, 4])
+                .style(theme::ghost_button)
+                .on_press(UiMessage::AiToggleRecentResults);
+
+                let clear_history_btn = styled_tooltip(
                     button(
                         row![
-                            icons::icon(rec_chevron, 11.5, p.text_secondary),
-                            text(rec_label)
-                                .size(11.5)
+                            icons::icon(icons::trash(), 12.0, p.danger),
+                            text(clear_history_label)
+                                .size(11.0)
                                 .font(theme::font_semibold())
-                                .color(p.text_secondary)
+                                .color(p.danger)
+                                .wrapping(text::Wrapping::None)
                                 .shaping(text::Shaping::Advanced),
                         ]
-                        .spacing(5.0)
+                        .spacing(4.0)
                         .align_y(alignment::Vertical::Center),
                     )
-                    .padding([3, 4])
+                    .padding([3, 6])
                     .style(theme::ghost_button)
-                    .on_press(UiMessage::AiToggleRecentResults),
+                    .on_press(UiMessage::AiClearRecentResults),
+                    clear_history_tip,
+                    tooltip::Position::Left,
+                );
+
+                col = col.push(
+                    row![rec_toggle_btn, space::horizontal(), clear_history_btn]
+                        .spacing(6.0)
+                        .align_y(alignment::Vertical::Center)
+                        .width(Length::Fill),
                 );
 
                 if state.room_info.ai_show_recent {
                     let active_id = state.ai.latest_result.as_ref().map(|r| r.id);
+                    let delete_item_tip = match lang {
+                        Language::Vi => "Xóa mục này",
+                        Language::Ja => "この履歴を削除",
+                        Language::En => "Delete item",
+                    };
                     let mut rec_list = column![].spacing(4.0).width(Length::Fill);
                     for entry in &state.ai.recent_results {
                         let is_selected = active_id == Some(entry.id);
-                        let (title_short, _) = truncate_display_units(&entry.title, 30);
+                        let (title_short, _) = truncate_display_units(&entry.title, 26);
                         let sub = format!("{} · {}", entry.room_name, entry.model);
-                        let (sub_short, _) = truncate_display_units(&sub, 34);
-                        rec_list = rec_list.push(
-                            button(
-                                column![
+                        let (sub_short, _) = truncate_display_units(&sub, 30);
+
+                        let select_btn = button(
+                            column![
+                                container(
                                     text(title_short)
-                                        .size(11.5)
+                                        .size(12.0)
                                         .font(if is_selected {
                                             theme::font_bold()
                                         } else {
@@ -969,25 +1286,47 @@ fn render_ai_assistant_section<'a>(
                                         })
                                         .wrapping(text::Wrapping::None)
                                         .shaping(text::Shaping::Advanced),
+                                )
+                                .width(Length::Fill)
+                                .clip(true),
+                                container(
                                     text(sub_short)
                                         .size(10.0)
                                         .color(p.text_muted)
                                         .wrapping(text::Wrapping::None)
                                         .shaping(text::Shaping::Advanced),
-                                ]
-                                .spacing(1.5)
+                                )
+                                .width(Length::Fill)
+                                .clip(true),
+                            ]
+                            .spacing(1.5)
+                            .width(Length::Fill),
+                        )
+                        .width(Length::Fill)
+                        .padding([5, 8])
+                        .style(move |t, st| {
+                            if is_selected {
+                                theme::toolbar_button(true)(t, st)
+                            } else {
+                                theme::secondary_button(t, st)
+                            }
+                        })
+                        .on_press(UiMessage::AiSelectRecentResult(entry.id));
+
+                        let del_item_btn = styled_tooltip(
+                            button(icons::icon(icons::trash(), 12.0, p.text_muted))
+                                .padding([6, 6])
+                                .style(theme::ghost_button)
+                                .on_press(UiMessage::AiDeleteRecentResult(entry.id)),
+                            delete_item_tip,
+                            tooltip::Position::Left,
+                        );
+
+                        rec_list = rec_list.push(
+                            row![select_btn, del_item_btn]
+                                .spacing(4.0)
+                                .align_y(alignment::Vertical::Center)
                                 .width(Length::Fill),
-                            )
-                            .width(Length::Fill)
-                            .padding([5, 8])
-                            .style(move |t, st| {
-                                if is_selected {
-                                    theme::toolbar_button(true)(t, st)
-                                } else {
-                                    theme::secondary_button(t, st)
-                                }
-                            })
-                            .on_press(UiMessage::AiSelectRecentResult(entry.id)),
                         );
                     }
                     col = col.push(rec_list);
@@ -1008,16 +1347,33 @@ fn render_description_section<'a>(
     p: &ChatworkPalette,
     lang: Language,
     room: &'a RoomItem,
+    web_ui: bool,
 ) -> Element<'a, UiMessage> {
     let s = strings(lang);
+    let rp = right_column_web_palette(p.is_dark);
     let editing = state.room_info.editing_description;
 
+    let header_icon_ink = if web_ui {
+        rp.section_header_ink
+    } else {
+        p.text_secondary
+    };
+    let header_text_ink = if web_ui {
+        rp.section_header_ink
+    } else {
+        p.text_primary
+    };
+
     let mut header = row![
-        icons::icon(icons::info_box(), 14.0, p.text_secondary),
+        icons::icon(icons::info_box(), if web_ui { 13.0 } else { 14.0 }, header_icon_ink),
         text(s.room_description)
-            .size(12.5)
-            .font(theme::font_bold())
-            .color(p.text_primary)
+            .size(if web_ui { 12.0 } else { 13.0 })
+            .font(if web_ui {
+                theme::font_semibold()
+            } else {
+                theme::font_bold()
+            })
+            .color(header_text_ink)
             .shaping(text::Shaping::Advanced),
         space::horizontal(),
     ]
@@ -1025,7 +1381,7 @@ fn render_description_section<'a>(
     .align_y(alignment::Vertical::Center);
 
     if !editing && !room.is_readonly() {
-        let edit_btn = button(icons::icon(icons::edit(), 13.5, p.text_secondary))
+        let edit_btn = button(icons::icon(icons::edit(), if web_ui { 13.0 } else { 13.5 }, header_icon_ink))
             .padding([3, 5])
             .style(theme::ghost_button)
             .on_press(UiMessage::StartEditRoomDescription);
@@ -1054,7 +1410,7 @@ fn render_description_section<'a>(
         let mut tb = row![].spacing(3.0).align_y(alignment::Vertical::Center);
         for &(kind, action, ref handle) in fmt_buttons {
             let tip = format_tool_tooltip(state, &shortcuts, kind, action, lang);
-            let btn = button(icons::icon(handle.clone(), 15.0, p.text_secondary))
+            let btn = button(icons::icon(handle.clone(), 15.0, header_icon_ink))
                 .padding([4, 5])
                 .style(theme::toolbar_button(false))
                 .on_press(UiMessage::RoomDescriptionFormat(kind));
@@ -1079,7 +1435,7 @@ fn render_description_section<'a>(
             .on_action(UiMessage::RoomDescriptionAction)
             .height(Length::Fixed(130.0))
             .padding([6, 8])
-            .size(12.5)
+            .size(13.0)
             .wrapping(text::Wrapping::WordOrGlyph)
             .style(theme::description_editor);
 
@@ -1110,24 +1466,38 @@ fn render_description_section<'a>(
             save_btn = save_btn.on_press(UiMessage::SaveRoomDescription);
         }
 
-        content_col = content_col
-            .push(
-                container(tb)
+        let editor_block = column![
+            container(tb)
+                .width(Length::Fill)
+                .padding([3, 4])
+                .style(theme::subtle_card),
+            editor,
+            row![space::horizontal(), cancel_btn, save_btn]
+                .spacing(6.0)
+                .align_y(alignment::Vertical::Center),
+        ]
+        .spacing(8.0)
+        .width(Length::Fill);
+
+        if web_ui {
+            content_col = content_col.push(
+                container(editor_block)
                     .width(Length::Fill)
-                    .padding([3, 4])
-                    .style(theme::subtle_card),
-            )
-            .push(editor)
-            .push(
-                row![space::horizontal(), cancel_btn, save_btn]
-                    .spacing(6.0)
-                    .align_y(alignment::Vertical::Center),
+                    .padding([10, 10])
+                    .style(web_framed_card_style(rp, p.text_primary)),
             );
+        } else {
+            content_col = content_col.push(editor_block);
+        }
     } else if room.description.trim().is_empty() {
         content_col = content_col.push(
             text(s.no_description)
-                .size(12.0)
-                .color(p.text_muted)
+                .size(if web_ui { 13.0 } else { 12.0 })
+                .color(if web_ui {
+                    rp.section_header_ink
+                } else {
+                    p.text_muted
+                })
                 .shaping(text::Shaping::Advanced),
         );
     } else {
@@ -1139,9 +1509,7 @@ fn render_description_section<'a>(
         };
 
         let nodes = parse_bbcode(&display_raw);
-        content_col = content_col.push(render_bbcode_nodes(state, &nodes, room.room_id));
-
-        if is_long {
+        let toggle_btn = if is_long {
             let toggle_label = if state.room_info.description_expanded {
                 match lang {
                     Language::Vi => "Thu gọn",
@@ -1155,17 +1523,42 @@ fn render_description_section<'a>(
                     Language::En => "Show more",
                 }
             };
-            content_col = content_col.push(
+            Some(
                 button(
                     text(toggle_label)
-                        .size(11.5)
+                        .size(12.0)
                         .font(theme::font_semibold())
                         .shaping(text::Shaping::Advanced),
                 )
                 .padding([2, 0])
                 .style(theme::link_button)
                 .on_press(UiMessage::ToggleRoomDescriptionExpanded),
-            );
+            )
+        } else {
+            None
+        };
+
+        if web_ui {
+            // Live www.chatwork.com renders view-only description directly on the #EBEFF4 / #0D1723
+            // column surface without an extra white card wrapper.
+            let wp = task_web_palette_for(p.is_dark, true);
+            content_col = content_col.push(render_task_body_compact(
+                state,
+                p,
+                wp,
+                lang,
+                &nodes,
+                room.room_id,
+                false,
+            ));
+            if let Some(btn) = toggle_btn {
+                content_col = content_col.push(btn);
+            }
+        } else {
+            content_col = content_col.push(render_bbcode_nodes(state, &nodes, room.room_id));
+            if let Some(btn) = toggle_btn {
+                content_col = content_col.push(btn);
+            }
         }
     }
 
@@ -1249,6 +1642,137 @@ struct TaskWebPalette {
     done_btn_hover_border: Color,
     action_icon_ink: Color,
     action_icon_hover_bg: Color,
+}
+
+fn task_web_palette_for(is_dark: bool, web_ui: bool) -> TaskWebPalette {
+    if !web_ui {
+        return task_web_palette(is_dark);
+    }
+    if is_dark {
+        TaskWebPalette {
+            card_bg: theme::hex(0x182D46),
+            card_border: theme::hex(0x203650),
+            divider: theme::hex(0x203650),
+            add_bar_bg: theme::hex(0x182D46),
+            add_bar_border: theme::hex(0x203650),
+            add_bar_hover_border: theme::hex(0x78A7FF),
+            add_bar_ink: theme::hex(0x78A7FF),
+            text_ink: theme::hex(0xDCE0E5),
+            label_ink: theme::hex(0x86A9BB),
+            meta_ink: theme::hex(0x86A9BB),
+            quote_rule: theme::hex(0x86A9BB),
+            link_ink: theme::hex(0x78A7FF),
+            mint_bg: theme::hex(0x007A61),
+            mint_fg: theme::hex(0xFFFFFF),
+            rp_right_bg: theme::hex(0x153052),
+            rp_right_border: theme::hex(0x36506E),
+            info_bg: theme::hex(0x1D2A39),
+            info_border: theme::hex(0x36506E),
+            crimson: theme::hex(0xFF7A85),
+            past_pill_bg: theme::hex(0xD10013),
+            done_btn_bg: theme::hex(0x182D46),
+            done_btn_hover_bg: theme::hex(0x1F3552),
+            done_btn_border: theme::hex(0x36506E),
+            done_btn_hover_border: theme::hex(0x78A7FF),
+            action_icon_ink: theme::hex(0x86A9BB),
+            action_icon_hover_bg: theme::hex_alpha(0x78A7FF, 0.16),
+        }
+    } else {
+        TaskWebPalette {
+            card_bg: theme::hex(0xFFFFFF),
+            card_border: theme::hex(0xD2DBE5),
+            divider: theme::hex(0xD2DBE5),
+            add_bar_bg: theme::hex(0xFFFFFF),
+            add_bar_border: theme::hex(0xD2DBE5),
+            add_bar_hover_border: theme::hex(0x1A51B7),
+            add_bar_ink: theme::hex(0x2A477F),
+            text_ink: theme::hex(0x242424),
+            label_ink: theme::hex(0x436475),
+            meta_ink: theme::hex(0x436475),
+            quote_rule: theme::hex(0x436475),
+            link_ink: theme::hex(0x1A51B7),
+            mint_bg: theme::hex(0x57CAB3),
+            mint_fg: theme::hex(0x004235),
+            rp_right_bg: theme::hex(0xF8FAFC),
+            rp_right_border: theme::hex(0xA9BACE),
+            info_bg: theme::hex(0xFFFFFF),
+            info_border: theme::hex(0xB8C2CC),
+            crimson: theme::hex(0xC42760),
+            past_pill_bg: theme::hex(0xC42760),
+            done_btn_bg: theme::hex(0xF8FAFC),
+            done_btn_hover_bg: theme::hex(0xFFFFFF),
+            done_btn_border: theme::hex(0x8BA0B9),
+            done_btn_hover_border: theme::hex(0x2A477F),
+            action_icon_ink: theme::hex(0x436475),
+            action_icon_hover_bg: theme::hex_alpha(0x2A477F, 0.12),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TaskCardVisual {
+    bg: Color,
+    border: Color,
+    divider: Color,
+    done_btn_bg: Color,
+    done_btn_hover_bg: Color,
+    done_btn_border: Color,
+    done_btn_hover_border: Color,
+    done_btn_fg: Color,
+    done_btn_radius: f32,
+}
+
+fn is_task_assigned_to_me(task: &TaskItem, my_id: u64) -> bool {
+    if my_id == 0 {
+        return false;
+    }
+    task.assignee_account_id == my_id
+        || task
+            .group_assignments
+            .iter()
+            .any(|m| m.account_id == my_id && m.status == TaskStatus::Open)
+}
+
+fn resolve_task_card_visual(
+    web_ui: bool,
+    p: &ChatworkPalette,
+    wp: TaskWebPalette,
+    is_done: bool,
+    is_my_task: bool,
+) -> TaskCardVisual {
+    if web_ui {
+        let rp = right_column_web_palette(p.is_dark);
+        let (bg, border, divider) = if is_done {
+            (rp.done_task_bg, rp.done_task_border, rp.done_task_border)
+        } else if is_my_task {
+            (rp.my_task_bg, rp.my_task_border, rp.my_task_divider)
+        } else {
+            (rp.card_bg, rp.card_border, rp.card_border)
+        };
+        TaskCardVisual {
+            bg,
+            border,
+            divider,
+            done_btn_bg: rp.done_btn_bg,
+            done_btn_hover_bg: rp.done_btn_hover_bg,
+            done_btn_border: rp.done_btn_border,
+            done_btn_hover_border: rp.done_btn_hover_border,
+            done_btn_fg: wp.text_ink,
+            done_btn_radius: 2.0,
+        }
+    } else {
+        TaskCardVisual {
+            bg: wp.card_bg,
+            border: wp.card_border,
+            divider: wp.divider,
+            done_btn_bg: wp.done_btn_bg,
+            done_btn_hover_bg: wp.done_btn_hover_bg,
+            done_btn_border: wp.done_btn_border,
+            done_btn_hover_border: wp.done_btn_hover_border,
+            done_btn_fg: wp.text_ink,
+            done_btn_radius: 3.0,
+        }
+    }
 }
 
 fn task_web_palette(is_dark: bool) -> TaskWebPalette {
@@ -1570,8 +2094,10 @@ fn render_tasks_section<'a>(
     p: &ChatworkPalette,
     lang: Language,
     room: &'a RoomItem,
+    web_ui: bool,
 ) -> Element<'a, UiMessage> {
-    let wp = task_web_palette(p.is_dark);
+    let wp = task_web_palette_for(p.is_dark, web_ui);
+    let rp = right_column_web_palette(p.is_dark);
     let is_open = state.room_info.tasks_section_open;
     let tasks = state.tasks_for_room(room.room_id);
     let my_id = state.my_account_id();
@@ -1590,20 +2116,35 @@ fn render_tasks_section<'a>(
         icons::chevron_right()
     };
 
-    // A. Section Header (`#_roomTaskHeader`): inline bold 14px title with count in parentheses
+    // A. Section Header (`#_roomTaskHeader`): steel blue-gray 12px semibold in Web UI mode
     let header_title = match lang {
         Language::Vi => format!("Công việc ({header_open_count})"),
         Language::Ja => format!("タスク ({header_open_count})"),
         Language::En => format!("Tasks ({header_open_count})"),
     };
 
+    let header_title_ink = if web_ui {
+        rp.section_header_ink
+    } else {
+        wp.text_ink
+    };
+    let header_icon_ink = if web_ui {
+        rp.section_header_ink
+    } else {
+        wp.meta_ink
+    };
+
     let toggle_header = button(
         row![
-            icons::icon(chevron, 12.0, wp.meta_ink),
+            icons::icon(chevron, 12.0, header_icon_ink),
             text(header_title)
-                .size(14.0)
-                .font(theme::font_bold())
-                .color(wp.text_ink)
+                .size(if web_ui { 12.0 } else { 14.0 })
+                .font(if web_ui {
+                    theme::font_semibold()
+                } else {
+                    theme::font_bold()
+                })
+                .color(header_title_ink)
                 .wrapping(text::Wrapping::None)
                 .shaping(text::Shaping::Advanced),
         ]
@@ -1621,18 +2162,21 @@ fn render_tasks_section<'a>(
         Language::Ja => "タスク一覧を再読み込み",
         Language::En => "Refresh tasks",
     };
-    let refresh_btn = button(icons::icon(
-        icons::refresh(),
-        13.5,
-        if state.room_info.tasks_loading {
-            wp.add_bar_ink
-        } else {
-            wp.meta_ink
-        },
-    ))
-    .padding([4, 5])
-    .style(theme::ghost_button)
-    .on_press(UiMessage::RefreshRoomTasks(room.room_id));
+    let refresh_size = if web_ui { 13.0 } else { 14.0 };
+    let refresh_icon = if state.room_info.tasks_loading {
+        icons::icon_rotated(
+            icons::refresh(),
+            refresh_size,
+            wp.add_bar_ink,
+            state.animation_spin_radians(),
+        )
+    } else {
+        icons::icon(icons::refresh(), refresh_size, header_icon_ink)
+    };
+    let refresh_btn = button(refresh_icon)
+        .padding([4, 5])
+        .style(theme::ghost_button)
+        .on_press(UiMessage::RefreshRoomTasks(room.room_id));
 
     let header_row = row![
         toggle_header,
@@ -1657,6 +2201,7 @@ fn render_tasks_section<'a>(
             let bar_border = wp.add_bar_border;
             let bar_hover_border = wp.add_bar_hover_border;
             let bar_ink = wp.add_bar_ink;
+            let bar_radius = if web_ui { 2.0 } else { 3.0 };
 
             let add_bar = button(
                 row![
@@ -1689,7 +2234,7 @@ fn render_tasks_section<'a>(
                     border: Border {
                         color: b_color,
                         width: b_width,
-                        radius: 3.0.into(),
+                        radius: bar_radius.into(),
                     },
                     ..button::Style::default()
                 }
@@ -1742,26 +2287,34 @@ fn render_tasks_section<'a>(
         } else {
             RoomTaskFilter::Done
         };
-        let toggle_bg = if is_done_view {
+        let active_toggle_bg = if web_ui {
+            p.accent_primary
+        } else {
             wp.add_bar_ink
+        };
+        let toggle_bg = if is_done_view {
+            active_toggle_bg
         } else {
             wp.done_btn_bg
         };
         let toggle_hover_bg = if is_done_view {
-            wp.add_bar_ink
+            active_toggle_bg
         } else {
             wp.done_btn_hover_bg
         };
         let toggle_fg = if is_done_view {
-            Color::WHITE
+            theme::contrast_text_for(active_toggle_bg)
         } else {
             wp.meta_ink
         };
         let toggle_border = if is_done_view {
-            wp.add_bar_ink
+            active_toggle_bg
+        } else if web_ui {
+            rp.done_btn_border
         } else {
             wp.card_border
         };
+        let toggle_radius = if web_ui { 4.0 } else { 3.0 };
 
         let done_toggle = button(
             text(done_toggle_label)
@@ -1783,7 +2336,7 @@ fn render_tasks_section<'a>(
                 border: Border {
                     color: toggle_border,
                     width: 1.0,
-                    radius: 3.0.into(),
+                    radius: toggle_radius.into(),
                 },
                 ..button::Style::default()
             }
@@ -1820,7 +2373,38 @@ fn render_tasks_section<'a>(
                 Language::Ja => "タスクを読み込み中…",
                 Language::En => "Loading tasks…",
             };
-            col = col.push(render_web_task_notice_card(wp, loading_label));
+            let loading_card = container(
+                row![
+                    icons::icon_rotated(
+                        icons::refresh(),
+                        14.0,
+                        wp.add_bar_ink,
+                        state.animation_spin_radians(),
+                    ),
+                    text(loading_label)
+                        .size(12.0)
+                        .line_height(1.45)
+                        .color(wp.meta_ink)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .shaping(text::Shaping::Advanced),
+                ]
+                .spacing(8.0)
+                .align_y(alignment::Vertical::Center)
+                .width(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([12, 12])
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(Background::Color(wp.card_bg)),
+                text_color: Some(wp.meta_ink),
+                border: Border {
+                    color: wp.card_border,
+                    width: 1.0,
+                    radius: 4.0.into(),
+                },
+                ..container::Style::default()
+            });
+            col = col.push(loading_card);
         } else if filtered.is_empty() {
             let empty_msg = match (lang, cur_filter) {
                 (Language::Vi, RoomTaskFilter::Open) => "Chưa có task đang mở trong nhóm này.",
@@ -1845,7 +2429,7 @@ fn render_tasks_section<'a>(
             let mut list = column![].spacing(10.0).width(Length::Fill);
             for task in filtered.into_iter().take(visible_limit) {
                 list = list.push(render_task_card(
-                    state, p, wp, lang, room, task, my_id, now_ts, panel_w,
+                    state, p, wp, lang, room, task, my_id, now_ts, panel_w, web_ui,
                 ));
             }
             if remaining > 0 {
@@ -2028,7 +2612,7 @@ fn render_task_body_compact<'a>(
                     container(
                         text(content.clone())
                             .font(theme::font_mono())
-                            .size(11.5)
+                            .size(12.0)
                             .line_height(1.4)
                             .color(code_fg)
                             .wrapping(text::Wrapping::WordOrGlyph)
@@ -2112,21 +2696,25 @@ fn render_task_body_compact<'a>(
                     if let Some(aid) = quote_author {
                         let author_name = state.resolve_account_name(aid);
                         let author_av = state.resolve_account_avatar_url(aid);
-                        hdr = hdr
-                            .push(render_avatar(
-                                state,
-                                &author_av,
-                                aid,
-                                &author_name,
-                                22.0,
-                            ))
-                            .push(
+                        let author_btn = button(
+                            row![
+                                render_avatar(state, &author_av, aid, &author_name, 22.0),
                                 text(author_name)
-                                    .size(11.5)
+                                    .size(12.0)
                                     .color(wp.meta_ink)
                                     .wrapping(text::Wrapping::None)
                                     .shaping(text::Shaping::Advanced),
-                            );
+                            ]
+                            .spacing(5.0)
+                            .align_y(alignment::Vertical::Center),
+                        )
+                        .padding([1, 3])
+                        .style(theme::ghost_button)
+                        .on_press(UiMessage::OpenMemberActionModal {
+                            account_id: aid,
+                            room_id: Some(room_id),
+                        });
+                        hdr = hdr.push(author_btn);
                     }
                     if let Some(ts) = quote_ts {
                         let ts_str = format_quote_timestamp(ts);
@@ -2325,7 +2913,7 @@ fn render_task_inline_line_with_widgets<'a>(
     wp: TaskWebPalette,
     lang: Language,
     line_nodes: &[BbNode],
-    _room_id: u64,
+    room_id: u64,
     is_done: bool,
 ) -> Element<'a, UiMessage> {
     let mut items: Vec<Element<'a, UiMessage>> = Vec::new();
@@ -2443,7 +3031,20 @@ fn render_task_inline_line_with_widgets<'a>(
                             .shaping(text::Shaping::Advanced),
                     );
                 }
-                items.push(chip.into());
+                if *account_id > 0 {
+                    items.push(
+                        button(chip)
+                            .padding([1, 2])
+                            .style(theme::ghost_button)
+                            .on_press(UiMessage::OpenMemberActionModal {
+                                account_id: *account_id,
+                                room_id: Some(room_id),
+                            })
+                            .into(),
+                    );
+                } else {
+                    items.push(chip.into());
+                }
             }
             BbNode::Reply {
                 account_id,
@@ -2535,22 +3136,34 @@ fn render_task_inline_line_with_widgets<'a>(
                 let name = state.resolve_account_name(*account_id);
                 let av_url = state.resolve_account_avatar_url(*account_id);
                 let av = render_avatar(state, &av_url, *account_id, &name, 20.0);
-                if *with_name {
+                let picon_el: Element<'a, UiMessage> = if *with_name {
+                    row![
+                        av,
+                        text(name)
+                            .size(13.0)
+                            .font(theme::font_semibold())
+                            .color(body_fg)
+                            .shaping(text::Shaping::Advanced),
+                    ]
+                    .spacing(5.0)
+                    .align_y(alignment::Vertical::Center)
+                    .into()
+                } else {
+                    av
+                };
+                if *account_id > 0 {
                     items.push(
-                        row![
-                            av,
-                            text(name)
-                                .size(13.0)
-                                .font(theme::font_semibold())
-                                .color(body_fg)
-                                .shaping(text::Shaping::Advanced),
-                        ]
-                        .spacing(5.0)
-                        .align_y(alignment::Vertical::Center)
-                        .into(),
+                        button(picon_el)
+                            .padding([1, 2])
+                            .style(theme::ghost_button)
+                            .on_press(UiMessage::OpenMemberActionModal {
+                                account_id: *account_id,
+                                room_id: Some(room_id),
+                            })
+                            .into(),
                     );
                 } else {
-                    items.push(av);
+                    items.push(picon_el);
                 }
             }
             _ => {}
@@ -2658,7 +3271,7 @@ fn render_compact_file_chip<'a>(
         icons::icon(icon_h, 12.0, p.accent_primary),
         container(
             text(label)
-                .size(11.5)
+                .size(12.0)
                 .font(theme::font_semibold())
                 .color(p.accent_primary)
                 .wrapping(text::Wrapping::None)
@@ -2698,8 +3311,11 @@ fn render_task_card<'a>(
     my_id: u64,
     now_ts: i64,
     panel_w: f32,
+    web_ui: bool,
 ) -> Element<'a, UiMessage> {
     let is_done = task.status == TaskStatus::Done;
+    let is_my_task = is_task_assigned_to_me(task, my_id);
+    let card_visual = resolve_task_card_visual(web_ui, p, wp, is_done, is_my_task);
     let due_style = classify_task_due_style(task, now_ts);
     let room_id = task.room_id;
     let task_id = task.task_id;
@@ -2717,8 +3333,8 @@ fn render_task_card<'a>(
             .into()
     };
 
-    // 2. Inner Horizontal Hairline Divider (`#D2DBE5` Light / `#2D3746` Dark)
-    let div_color = wp.divider;
+    // 2. Inner Horizontal Hairline Divider (`#D2DBE5` / `#203650`, or teal-tinted on my tasks)
+    let div_color = card_visual.divider;
     let divider = rule::horizontal(1).style(move |_theme: &Theme| rule::Style {
         color: div_color,
         radius: 0.0.into(),
@@ -2732,6 +3348,7 @@ fn render_task_card<'a>(
         Language::Ja => ("依頼者 :", "担当者 :", "進捗 :"),
         Language::En => ("Requester :", "Assignee :", "Progress :"),
     };
+    let meta_label_size = if web_ui { 12.0 } else { 13.0 };
 
     let requester_row = if task.assigned_by_account_id > 0 {
         let name = resolve_best_sender_name(
@@ -2744,22 +3361,24 @@ fn render_task_card<'a>(
         render_web_task_person_row(
             state,
             wp,
+            room_id,
             lbl_requester,
             task.assigned_by_account_id,
             &av_url,
             name,
             org,
             panel_w,
+            web_ui,
         )
     } else {
         row![
             text(lbl_requester)
-                .size(12.5)
+                .size(meta_label_size)
                 .color(wp.label_ink)
                 .wrapping(text::Wrapping::None)
                 .shaping(text::Shaping::Advanced),
             text("—")
-                .size(12.5)
+                .size(13.0)
                 .color(wp.meta_ink)
                 .shaping(text::Shaping::Advanced),
         ]
@@ -2782,27 +3401,38 @@ fn render_task_card<'a>(
     let assignee_row = render_web_task_person_row(
         state,
         wp,
+        room_id,
         lbl_assignee,
         task.assignee_account_id,
         assignee_avatar_url,
         assignee_name,
         assignee_org,
         panel_w,
+        web_ui,
     );
 
     // 5. Progress / Status Row (`Trạng thái : X/Y hoàn thành` + multi-assignee accordion)
     let (done_cnt, total_cnt) = task_progress_counts(task);
     let progress_text = format_task_progress_counts(done_cnt, total_cnt, lang);
+    let progress_value_color = if web_ui {
+        if is_done {
+            wp.meta_ink
+        } else {
+            wp.text_ink
+        }
+    } else {
+        wp.label_ink
+    };
     let mut progress_col = column![
         row![
             text(lbl_progress)
-                .size(12.5)
+                .size(meta_label_size)
                 .color(wp.label_ink)
                 .wrapping(text::Wrapping::None)
                 .shaping(text::Shaping::Advanced),
             text(progress_text)
-                .size(12.5)
-                .color(wp.label_ink)
+                .size(if web_ui { 12.0 } else { 13.0 })
+                .color(progress_value_color)
                 .wrapping(text::Wrapping::None)
                 .shaping(text::Shaping::Advanced),
         ]
@@ -2830,7 +3460,7 @@ fn render_task_card<'a>(
                 row![
                     icons::icon(group_chevron, 11.0, wp.add_bar_ink),
                     text(toggle_label)
-                        .size(11.5)
+                        .size(12.0)
                         .font(theme::font_semibold())
                         .color(wp.add_bar_ink)
                         .wrapping(text::Wrapping::None)
@@ -2852,12 +3482,25 @@ fn render_task_card<'a>(
                     state,
                     p,
                     wp,
+                    room_id,
                     member,
                     member_max_units,
                 ));
             }
-            let list_border = wp.divider;
-            let list_bg = if p.is_dark {
+            let list_border = card_visual.divider;
+            let list_bg = if web_ui {
+                if !is_done && is_my_task {
+                    if p.is_dark {
+                        theme::hex(0x06292B)
+                    } else {
+                        theme::hex(0xF3FBF9)
+                    }
+                } else if p.is_dark {
+                    theme::hex(0x13202F)
+                } else {
+                    theme::hex(0xF8FAFC)
+                }
+            } else if p.is_dark {
                 theme::hex(0x161C24)
             } else {
                 theme::hex(0xF8FAFC)
@@ -2896,9 +3539,9 @@ fn render_task_card<'a>(
     };
 
     let mut due_left = row![
-        icons::icon(icons::leave(), 16.0, wp.label_ink),
+        icons::icon(icons::leave(), if web_ui { 15.0 } else { 16.0 }, wp.label_ink),
         text(due_str)
-            .size(13.0)
+            .size(if web_ui { 12.0 } else { 13.0 })
             .font(due_font)
             .color(due_color)
             .wrapping(text::Wrapping::None)
@@ -2914,23 +3557,24 @@ fn render_task_card<'a>(
             Language::En => "Past",
         };
         let pill_bg = wp.past_pill_bg;
+        let pill_fg = theme::contrast_text_for(pill_bg);
         due_left = due_left.push(
             container(
                 text(past_label)
                     .size(11.0)
                     .font(theme::font_semibold())
-                    .color(Color::WHITE)
+                    .color(pill_fg)
                     .wrapping(text::Wrapping::None)
                     .shaping(text::Shaping::Advanced),
             )
             .padding([2, 7])
             .style(move |_theme: &Theme| container::Style {
                 background: Some(Background::Color(pill_bg)),
-                text_color: Some(Color::WHITE),
+                text_color: Some(pill_fg),
                 border: Border {
                     color: Color::TRANSPARENT,
                     width: 0.0,
-                    radius: 6.0.into(),
+                    radius: if web_ui { 4.0.into() } else { 6.0.into() },
                 },
                 ..container::Style::default()
             }),
@@ -2946,11 +3590,12 @@ fn render_task_card<'a>(
         (Language::En, false) => "Done",
         (Language::En, true) => "Reopen",
     };
-    let db_bg = wp.done_btn_bg;
-    let db_hover_bg = wp.done_btn_hover_bg;
-    let db_border = wp.done_btn_border;
-    let db_hover_border = wp.done_btn_hover_border;
-    let db_fg = wp.text_ink;
+    let db_bg = card_visual.done_btn_bg;
+    let db_hover_bg = card_visual.done_btn_hover_bg;
+    let db_border = card_visual.done_btn_border;
+    let db_hover_border = card_visual.done_btn_hover_border;
+    let db_fg = card_visual.done_btn_fg;
+    let db_radius = card_visual.done_btn_radius;
 
     let done_btn = button(
         text(done_btn_label)
@@ -2972,8 +3617,9 @@ fn render_task_card<'a>(
             border: Border {
                 color: border_c,
                 width: 1.0,
-                radius: 3.0.into(),
+                radius: db_radius.into(),
             },
+            snap: true,
             ..button::Style::default()
         }
     })
@@ -3110,8 +3756,8 @@ fn render_task_card<'a>(
         .into()
     };
 
-    let card_bg = wp.card_bg;
-    let card_border = wp.card_border;
+    let card_bg = card_visual.bg;
+    let card_border = card_visual.border;
     let card_fg = wp.text_ink;
 
     container(
@@ -3136,6 +3782,7 @@ fn render_task_card<'a>(
             width: 1.0,
             radius: 4.0.into(),
         },
+        snap: true,
         ..container::Style::default()
     })
     .into()
@@ -3145,6 +3792,7 @@ fn render_task_group_member_row<'a>(
     state: &'a NativeAppState,
     p: &ChatworkPalette,
     wp: TaskWebPalette,
+    room_id: u64,
     member: &'a TaskGroupMember,
     max_units: usize,
 ) -> Element<'a, UiMessage> {
@@ -3161,7 +3809,7 @@ fn render_task_group_member_row<'a>(
     let name_el = styled_tooltip(
         container(
             text(short_name)
-                .size(11.5)
+                .size(12.0)
                 .color(if member_done { wp.meta_ink } else { wp.text_ink })
                 .wrapping(text::Wrapping::None)
                 .shaping(text::Shaping::Advanced),
@@ -3180,32 +3828,47 @@ fn render_task_group_member_row<'a>(
             .shaping(text::Shaping::Advanced)
     } else {
         text("○")
-            .size(11.5)
+            .size(12.0)
             .color(wp.meta_ink)
             .shaping(text::Shaping::Advanced)
     };
 
-    row![
+    let row_el = row![
         render_avatar(state, av_url, member.account_id, &full_name, 18.0),
         name_el,
         status_badge,
     ]
     .spacing(6.0)
     .align_y(alignment::Vertical::Center)
-    .width(Length::Fill)
-    .into()
+    .width(Length::Fill);
+
+    if member.account_id > 0 {
+        button(row_el)
+            .width(Length::Fill)
+            .padding([2, 3])
+            .style(theme::ghost_button)
+            .on_press(UiMessage::OpenMemberActionModal {
+                account_id: member.account_id,
+                room_id: Some(room_id),
+            })
+            .into()
+    } else {
+        row_el.into()
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn render_web_task_person_row<'a>(
     state: &'a NativeAppState,
     wp: TaskWebPalette,
+    room_id: u64,
     label: &'static str,
     account_id: u64,
     avatar_url: &str,
     display_name: String,
     organization_name: String,
     panel_w: f32,
+    web_ui: bool,
 ) -> Element<'a, UiMessage> {
     let tip_text = if organization_name.trim().is_empty() {
         display_name.clone()
@@ -3218,7 +3881,7 @@ fn render_web_task_person_row<'a>(
         format_task_person_truncated(&display_name, &organization_name, max_units);
 
     let mut name_spans: Vec<text::Span<'a, (), Font>> =
-        vec![span(short_name).size(12.5).color(wp.text_ink)];
+        vec![span(short_name).size(13.0).color(wp.text_ink)];
     if let Some(org_str) = short_org {
         name_spans.push(span(format!(" {org_str}")).size(11.0).color(wp.meta_ink));
     }
@@ -3226,7 +3889,7 @@ fn render_web_task_person_row<'a>(
     let name_clipped = container(styled_tooltip(
         container(
             rich_text(name_spans)
-                .size(12.5)
+                .size(13.0)
                 .color(wp.text_ink)
                 .wrapping(text::Wrapping::None),
         )
@@ -3238,16 +3901,37 @@ fn render_web_task_person_row<'a>(
     .width(Length::Fill)
     .clip(true);
 
-    row![
-        text(label)
-            .size(12.5)
-            .color(wp.label_ink)
-            .wrapping(text::Wrapping::None)
-            .shaping(text::Shaping::Advanced),
+    let person_content = row![
         render_avatar(state, avatar_url, account_id, &display_name, 24.0),
         name_clipped,
     ]
     .spacing(6.0)
+    .align_y(alignment::Vertical::Center)
+    .width(Length::Fill);
+
+    let person_el: Element<'a, UiMessage> = if account_id > 0 {
+        button(person_content)
+            .width(Length::Fill)
+            .padding([2, 3])
+            .style(theme::ghost_button)
+            .on_press(UiMessage::OpenMemberActionModal {
+                account_id,
+                room_id: Some(room_id),
+            })
+            .into()
+    } else {
+        person_content.into()
+    };
+
+    row![
+        text(label)
+            .size(if web_ui { 12.0 } else { 13.0 })
+            .color(wp.label_ink)
+            .wrapping(text::Wrapping::None)
+            .shaping(text::Shaping::Advanced),
+        person_el,
+    ]
+    .spacing(4.0)
     .align_y(alignment::Vertical::Center)
     .width(Length::Fill)
     .into()
@@ -3299,8 +3983,10 @@ fn render_files_section<'a>(
     p: &ChatworkPalette,
     lang: Language,
     room: &'a RoomItem,
+    web_ui: bool,
 ) -> Element<'a, UiMessage> {
     let s = strings(lang);
+    let rp = right_column_web_palette(p.is_dark);
     let is_open = state.room_info.files_section_open;
     let files = state.files_for_room(room.room_id);
     let count = files.len().max(room.file_num as usize);
@@ -3311,23 +3997,52 @@ fn render_files_section<'a>(
         icons::chevron_right()
     };
 
+    let header_icon_ink = if web_ui {
+        rp.section_header_ink
+    } else {
+        p.text_secondary
+    };
+    let header_text_ink = if web_ui {
+        rp.section_header_ink
+    } else {
+        p.text_primary
+    };
+    let count_badge: Element<'a, UiMessage> = if web_ui {
+        container(
+            text(count.to_string())
+                .size(10.0)
+                .font(theme::font_semibold())
+                .color(rp.section_header_ink),
+        )
+        .padding([1, 6])
+        .style(web_count_badge_style(rp))
+        .into()
+    } else {
+        container(
+            text(count.to_string())
+                .size(10.5)
+                .font(theme::font_semibold())
+                .color(p.text_secondary),
+        )
+        .padding([1, 6])
+        .style(theme::muted_badge)
+        .into()
+    };
+
     let toggle_header = button(
         row![
-            icons::icon(chevron, 14.0, p.text_secondary),
-            icons::icon(icons::files(), 14.0, p.text_secondary),
+            icons::icon(chevron, if web_ui { 12.0 } else { 14.0 }, header_icon_ink),
+            icons::icon(icons::files(), if web_ui { 13.0 } else { 14.0 }, header_icon_ink),
             text(s.room_files)
-                .size(12.5)
-                .font(theme::font_bold())
-                .color(p.text_primary)
+                .size(if web_ui { 12.0 } else { 13.0 })
+                .font(if web_ui {
+                    theme::font_semibold()
+                } else {
+                    theme::font_bold()
+                })
+                .color(header_text_ink)
                 .shaping(text::Shaping::Advanced),
-            container(
-                text(count.to_string())
-                    .size(10.5)
-                    .font(theme::font_semibold())
-                    .color(p.text_secondary),
-            )
-            .padding([1, 6])
-            .style(theme::muted_badge),
+            count_badge,
             space::horizontal(),
         ]
         .spacing(6.0)
@@ -3345,38 +4060,62 @@ fn render_files_section<'a>(
 
     if is_open {
         if files.is_empty() {
-            col = col.push(
-                text(s.files_empty)
-                    .size(12.0)
-                    .color(p.text_muted)
-                    .shaping(text::Shaping::Advanced),
-            );
+            if web_ui {
+                col = col.push(
+                    container(
+                        text(s.files_empty)
+                            .size(12.0)
+                            .color(rp.section_header_ink)
+                            .shaping(text::Shaping::Advanced),
+                    )
+                    .width(Length::Fill)
+                    .padding([10, 12])
+                    .style(web_framed_card_style(rp, p.text_primary)),
+                );
+            } else {
+                col = col.push(
+                    text(s.files_empty)
+                        .size(12.0)
+                        .color(p.text_muted)
+                        .shaping(text::Shaping::Advanced),
+                );
+            }
         } else {
             let mut list = column![].spacing(5.0).width(Length::Fill);
             for file in files.iter().take(6) {
-                list = list.push(render_quick_file_row(state, p, lang, file));
+                list = list.push(render_quick_file_row(state, p, lang, file, web_ui));
             }
             col = col.push(list);
         }
 
         // Prominent "Mở Quản lý file" button
-        let open_mgr_btn = button(
-            row![
-                icons::icon(icons::files(), 14.0, p.accent_primary),
-                text(s.open_file_manager)
-                    .size(12.0)
-                    .font(theme::font_semibold())
-                    .color(p.accent_primary)
-                    .shaping(text::Shaping::Advanced),
-            ]
-            .spacing(6.0)
-            .align_y(alignment::Vertical::Center)
-            .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .padding([6, 10])
-        .style(theme::secondary_button)
-        .on_press(UiMessage::OpenFileManager(room.room_id));
+        let open_mgr_content = row![
+            icons::icon(icons::files(), 14.0, p.accent_primary),
+            text(s.open_file_manager)
+                .size(12.0)
+                .font(theme::font_semibold())
+                .color(p.accent_primary)
+                .shaping(text::Shaping::Advanced),
+        ]
+        .spacing(6.0)
+        .align_y(alignment::Vertical::Center)
+        .width(Length::Fill);
+
+        let open_mgr_btn: Element<'a, UiMessage> = if web_ui {
+            button(open_mgr_content)
+                .width(Length::Fill)
+                .padding([6, 10])
+                .style(web_bordered_action_button_style(rp, p.accent_primary))
+                .on_press(UiMessage::OpenFileManager(room.room_id))
+                .into()
+        } else {
+            button(open_mgr_content)
+                .width(Length::Fill)
+                .padding([6, 10])
+                .style(theme::secondary_button)
+                .on_press(UiMessage::OpenFileManager(room.room_id))
+                .into()
+        };
 
         col = col.push(open_mgr_btn);
     }
@@ -3389,8 +4128,10 @@ fn render_quick_file_row<'a>(
     p: &ChatworkPalette,
     lang: Language,
     file: &'a FileItem,
+    web_ui: bool,
 ) -> Element<'a, UiMessage> {
     let s = strings(lang);
+    let rp = right_column_web_palette(p.is_dark);
     let thumb_handle = state.file_preview_handle(file.file_id, file.room_id);
 
     let icon_box: Element<'a, UiMessage> = if let Some(handle) = thumb_handle {
@@ -3398,6 +4139,7 @@ fn render_quick_file_row<'a>(
             .width(Length::Fixed(28.0))
             .height(Length::Fixed(28.0))
             .content_fit(ContentFit::Cover)
+            .filter_method(image::FilterMethod::Linear)
             .border_radius(4.0)
             .into()
     } else {
@@ -3438,7 +4180,12 @@ fn render_quick_file_row<'a>(
         file_id: file.file_id,
     });
 
-    let dl_btn = button(icons::icon(icons::download(), 13.0, p.text_secondary))
+    let dl_ink = if web_ui {
+        rp.section_header_ink
+    } else {
+        p.text_secondary
+    };
+    let dl_btn = button(icons::icon(icons::download(), 13.0, dl_ink))
         .padding([4, 5])
         .style(theme::ghost_button)
         .on_press(UiMessage::DownloadFile {
@@ -3452,8 +4199,12 @@ fn render_quick_file_row<'a>(
         column![
             name_btn,
             text(meta_text)
-                .size(10.5)
-                .color(p.text_muted)
+                .size(if web_ui { 11.0 } else { 10.5 })
+                .color(if web_ui {
+                    rp.section_header_ink
+                } else {
+                    p.text_muted
+                })
                 .shaping(text::Shaping::Advanced),
         ]
         .spacing(1.0)
@@ -3464,11 +4215,19 @@ fn render_quick_file_row<'a>(
     .align_y(alignment::Vertical::Center)
     .width(Length::Fill);
 
-    container(row_el)
-        .width(Length::Fill)
-        .padding([5, 6])
-        .style(theme::card)
-        .into()
+    if web_ui {
+        container(row_el)
+            .width(Length::Fill)
+            .padding([6, 8])
+            .style(web_framed_card_style(rp, p.text_primary))
+            .into()
+    } else {
+        container(row_el)
+            .width(Length::Fill)
+            .padding([5, 6])
+            .style(theme::card)
+            .into()
+    }
 }
 
 // =============================================================================
@@ -3480,15 +4239,16 @@ fn render_members_section<'a>(
     p: &ChatworkPalette,
     lang: Language,
     room: &'a RoomItem,
+    web_ui: bool,
 ) -> Element<'a, UiMessage> {
     let s = strings(lang);
+    let rp = right_column_web_palette(p.is_dark);
     let is_open = state.room_info.members_section_open;
     let members = state.members_for_room(room.room_id);
     let total_count = members
         .len()
         .max(room.member_ids.len())
         .max(room.member_roles.len());
-    let my_id = state.my_account_id();
 
     let chevron = if is_open {
         icons::chevron_down()
@@ -3496,23 +4256,52 @@ fn render_members_section<'a>(
         icons::chevron_right()
     };
 
+    let header_icon_ink = if web_ui {
+        rp.section_header_ink
+    } else {
+        p.text_secondary
+    };
+    let header_text_ink = if web_ui {
+        rp.section_header_ink
+    } else {
+        p.text_primary
+    };
+    let count_badge: Element<'a, UiMessage> = if web_ui {
+        container(
+            text(total_count.to_string())
+                .size(10.0)
+                .font(theme::font_semibold())
+                .color(rp.section_header_ink),
+        )
+        .padding([1, 6])
+        .style(web_count_badge_style(rp))
+        .into()
+    } else {
+        container(
+            text(total_count.to_string())
+                .size(10.5)
+                .font(theme::font_semibold())
+                .color(p.text_secondary),
+        )
+        .padding([1, 6])
+        .style(theme::muted_badge)
+        .into()
+    };
+
     let toggle_header = button(
         row![
-            icons::icon(chevron, 14.0, p.text_secondary),
-            icons::icon(icons::group(), 14.0, p.text_secondary),
+            icons::icon(chevron, if web_ui { 12.0 } else { 14.0 }, header_icon_ink),
+            icons::icon(icons::group(), if web_ui { 13.0 } else { 14.0 }, header_icon_ink),
             text(s.room_members)
-                .size(12.5)
-                .font(theme::font_bold())
-                .color(p.text_primary)
+                .size(if web_ui { 12.0 } else { 13.0 })
+                .font(if web_ui {
+                    theme::font_semibold()
+                } else {
+                    theme::font_bold()
+                })
+                .color(header_text_ink)
                 .shaping(text::Shaping::Advanced),
-            container(
-                text(total_count.to_string())
-                    .size(10.5)
-                    .font(theme::font_semibold())
-                    .color(p.text_secondary),
-            )
-            .padding([1, 6])
-            .style(theme::muted_badge),
+            count_badge,
             space::horizontal(),
         ]
         .spacing(6.0)
@@ -3559,9 +4348,30 @@ fn render_members_section<'a>(
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
 
-        let mut list = column![].spacing(3.0).width(Length::Fill);
+        let mut list = column![]
+            .spacing(if web_ui { 0.0 } else { 3.0 })
+            .width(Length::Fill);
+        let mut rendered_count = 0usize;
+        let hairline_color = rp.row_hairline;
+
         for member in sorted_members {
-            list = list.push(render_member_row(state, p, lang, member, my_id));
+            if web_ui && rendered_count > 0 {
+                list = list.push(rule::horizontal(1).style(move |_theme: &Theme| rule::Style {
+                    color: hairline_color,
+                    radius: 0.0.into(),
+                    fill_mode: rule::FillMode::Full,
+                    snap: true,
+                }));
+            }
+            list = list.push(render_member_row(
+                state,
+                p,
+                lang,
+                room.room_id,
+                member,
+                web_ui,
+            ));
+            rendered_count += 1;
         }
 
         if members.is_empty() && (!room.member_ids.is_empty() || !room.member_roles.is_empty()) {
@@ -3609,11 +4419,36 @@ fn render_members_section<'a>(
                     .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             });
             for fallback in &fallbacks {
-                list = list.push(render_member_row(state, p, lang, fallback, my_id));
+                if web_ui && rendered_count > 0 {
+                    list = list.push(rule::horizontal(1).style(move |_theme: &Theme| rule::Style {
+                        color: hairline_color,
+                        radius: 0.0.into(),
+                        fill_mode: rule::FillMode::Full,
+                        snap: true,
+                    }));
+                }
+                list = list.push(render_member_row(
+                    state,
+                    p,
+                    lang,
+                    room.room_id,
+                    fallback,
+                    web_ui,
+                ));
+                rendered_count += 1;
             }
         }
 
-        col = col.push(list);
+        if web_ui && rendered_count > 0 {
+            col = col.push(
+                container(list)
+                    .width(Length::Fill)
+                    .padding([4, 4])
+                    .style(web_framed_card_style(rp, p.text_primary)),
+            );
+        } else {
+            col = col.push(list);
+        }
     }
 
     container(col).width(Length::Fill).padding([10, 12]).into()
@@ -3631,10 +4466,11 @@ fn render_member_row<'a>(
     state: &'a NativeAppState,
     p: &ChatworkPalette,
     lang: Language,
+    room_id: u64,
     member: &RoomMember,
-    my_id: u64,
+    web_ui: bool,
 ) -> Element<'a, UiMessage> {
-    let is_me = my_id != 0 && member.account_id == my_id;
+    let rp = right_column_web_palette(p.is_dark);
     let display_name = resolve_best_sender_name(state, member.account_id, &member.name);
     let resolved_av = state.resolve_account_avatar_url(member.account_id);
     let avatar_url = if !member.avatar_url.trim().is_empty() {
@@ -3645,11 +4481,11 @@ fn render_member_row<'a>(
 
     let mut info_col = column![
         text(display_name.clone())
-            .size(12.5)
+            .size(13.0)
             .font(if member.role == RoomRole::Admin {
                 theme::font_semibold()
             } else {
-                iced::Font::DEFAULT
+                theme::active_ui_font()
             })
             .color(p.text_primary)
             .wrapping(text::Wrapping::WordOrGlyph)
@@ -3666,14 +4502,18 @@ fn render_member_row<'a>(
     if !sub.is_empty() {
         info_col = info_col.push(
             text(sub.to_string())
-                .size(10.5)
-                .color(p.text_muted)
+                .size(11.0)
+                .color(if web_ui {
+                    rp.section_header_ink
+                } else {
+                    p.text_muted
+                })
                 .wrapping(text::Wrapping::WordOrGlyph)
                 .shaping(text::Shaping::Advanced),
         );
     }
 
-    let role_badge = render_role_badge(p, lang, member.role);
+    let role_badge = render_role_badge(p, lang, member.role, web_ui);
 
     let content = row![
         render_avatar(state, avatar_url, member.account_id, &display_name, 26.0),
@@ -3684,7 +4524,7 @@ fn render_member_row<'a>(
     .align_y(alignment::Vertical::Center)
     .width(Length::Fill);
 
-    if is_me {
+    if member.account_id == 0 {
         return container(content)
             .width(Length::Fill)
             .padding([5, 6])
@@ -3695,7 +4535,10 @@ fn render_member_row<'a>(
         .width(Length::Fill)
         .padding([5, 6])
         .style(theme::ghost_button)
-        .on_press(UiMessage::OpenDirectChatWith(member.account_id))
+        .on_press(UiMessage::OpenMemberActionModal {
+            account_id: member.account_id,
+            room_id: Some(room_id),
+        })
         .into()
 }
 
@@ -3703,17 +4546,31 @@ fn render_role_badge<'a>(
     p: &ChatworkPalette,
     lang: Language,
     role: RoomRole,
+    web_ui: bool,
 ) -> Element<'a, UiMessage> {
     let s = strings(lang);
+    let rp = right_column_web_palette(p.is_dark);
     let (label, bg, fg, border_c) = match role {
         RoomRole::Admin => (s.role_admin, p.accent_soft, p.accent_primary, p.accent_primary),
-        RoomRole::Member => (s.role_member, p.surface_subtle, p.text_secondary, p.border_subtle),
+        RoomRole::Member => {
+            if web_ui {
+                (
+                    s.role_member,
+                    p.surface_subtle,
+                    rp.section_header_ink,
+                    rp.card_border,
+                )
+            } else {
+                (s.role_member, p.surface_subtle, p.text_secondary, p.border_subtle)
+            }
+        }
         RoomRole::Readonly => (s.role_readonly, p.edit_banner_bg, p.warning, p.warning),
     };
+    let badge_radius = if web_ui { 4.0 } else { 8.0 };
 
     container(
         text(label)
-            .size(9.5)
+            .size(if web_ui { 10.0 } else { 9.5 })
             .font(theme::font_semibold())
             .color(fg)
             .shaping(text::Shaping::Advanced),
@@ -3725,8 +4582,9 @@ fn render_role_badge<'a>(
         border: Border {
             color: border_c,
             width: 1.0,
-            radius: 8.0.into(),
+            radius: badge_radius.into(),
         },
+        snap: true,
         ..container::Style::default()
     })
     .into()
@@ -4023,5 +4881,122 @@ mod tests {
         assert_eq!(gw_custom_tip, "Gemini Web (Cookie) · gemini-3.1-pro@think=2");
         let gw_notice = format_ai_unconfigured_notice(&cfg, Language::Vi);
         assert!(gw_notice.contains("Gemini Web") && gw_notice.contains("Cookie"));
+    }
+
+    #[test]
+    fn chatwork_web_ui_mode_right_column_tokens_and_task_card_states_match_maruni_and_wcag_aa() {
+        use crate::domain::themes::contrast_ratio;
+
+        let (_, light_pal) = theme::resolve_builtin_palette("chatwork-web-100").unwrap();
+        let (_, dark_pal) = theme::resolve_builtin_palette("chatwork-web-dark-100").unwrap();
+
+        // 1. Light Web UI mode column, headers, cards & task states
+        let rp_light = right_column_web_palette(false);
+        assert_eq!(rp_light.column_bg, theme::hex(0xEBEFF4));
+        assert_eq!(rp_light.section_header_ink, theme::hex(0x436475));
+        assert_eq!(rp_light.card_bg, theme::hex(0xFFFFFF));
+        assert_eq!(rp_light.card_border, theme::hex(0xD2DBE5));
+
+        let wp_light = task_web_palette_for(false, true);
+        assert_eq!(wp_light.label_ink, theme::hex(0x436475));
+        assert_eq!(wp_light.meta_ink, theme::hex(0x436475));
+        assert_eq!(wp_light.add_bar_bg, theme::hex(0xFFFFFF));
+        assert_eq!(wp_light.add_bar_ink, theme::hex(0x2A477F));
+
+        let open_light = resolve_task_card_visual(true, &light_pal, wp_light, false, false);
+        assert_eq!(open_light.bg, theme::hex(0xFFFFFF));
+        assert_eq!(open_light.border, theme::hex(0xD2DBE5));
+        assert_eq!(open_light.done_btn_bg, theme::hex(0xF8FAFC));
+        assert_eq!(open_light.done_btn_border, theme::hex(0x8BA0B9));
+        assert_eq!(open_light.done_btn_fg, theme::hex(0x242424));
+        assert_eq!(open_light.done_btn_radius, 2.0);
+
+        let mine_light = resolve_task_card_visual(true, &light_pal, wp_light, false, true);
+        assert_eq!(mine_light.bg, theme::hex(0xE4F6F3));
+        assert_eq!(mine_light.border, theme::hex(0x57CAB3));
+
+        let done_light = resolve_task_card_visual(true, &light_pal, wp_light, true, true);
+        assert_eq!(done_light.bg, theme::hex(0xEBEFF4));
+        assert_eq!(done_light.border, theme::hex(0xD2DBE5));
+
+        // 2. Dark Web UI mode column, headers, cards & task states
+        let rp_dark = right_column_web_palette(true);
+        assert_eq!(rp_dark.column_bg, theme::hex(0x0D1723));
+        assert_eq!(rp_dark.section_header_ink, theme::hex(0x86A9BB));
+        assert_eq!(rp_dark.card_bg, theme::hex(0x182D46));
+        assert_eq!(rp_dark.card_border, theme::hex(0x203650));
+
+        let wp_dark = task_web_palette_for(true, true);
+        assert_eq!(wp_dark.label_ink, theme::hex(0x86A9BB));
+        assert_eq!(wp_dark.meta_ink, theme::hex(0x86A9BB));
+        assert_eq!(wp_dark.add_bar_bg, theme::hex(0x182D46));
+        assert_eq!(wp_dark.add_bar_ink, theme::hex(0x78A7FF));
+
+        let open_dark = resolve_task_card_visual(true, &dark_pal, wp_dark, false, false);
+        assert_eq!(open_dark.bg, theme::hex(0x182D46));
+        assert_eq!(open_dark.border, theme::hex(0x203650));
+        assert_eq!(open_dark.done_btn_bg, theme::hex(0x182D46));
+        assert_eq!(open_dark.done_btn_border, theme::hex(0x36506E));
+        assert_eq!(open_dark.done_btn_fg, theme::hex(0xDCE0E5));
+        assert_eq!(open_dark.done_btn_radius, 2.0);
+
+        let mine_dark = resolve_task_card_visual(true, &dark_pal, wp_dark, false, true);
+        assert_eq!(mine_dark.bg, theme::hex(0x013738));
+        assert_eq!(mine_dark.border, theme::hex(0x00856A));
+
+        let done_dark = resolve_task_card_visual(true, &dark_pal, wp_dark, true, true);
+        assert_eq!(done_dark.bg, theme::hex(0x111F30));
+        assert_eq!(done_dark.border, theme::hex(0x203650));
+
+        // 3. Multi-assignee my-task detection
+        let mut grouped = sample_task(50, 99, 1, TaskStatus::Open, None);
+        grouped.group_assignments = vec![
+            TaskGroupMember {
+                task_id: 50,
+                account_id: 99,
+                name: "Other".to_string(),
+                avatar_url: String::new(),
+                status: TaskStatus::Open,
+            },
+            TaskGroupMember {
+                task_id: 51,
+                account_id: 42,
+                name: "Me".to_string(),
+                avatar_url: String::new(),
+                status: TaskStatus::Open,
+            },
+        ];
+        assert!(is_task_assigned_to_me(&grouped, 42));
+        assert!(!is_task_assigned_to_me(&grouped, 77));
+        assert!(!is_task_assigned_to_me(&grouped, 0));
+
+        // 4. Non-Web UI mode preserves classic TaskWebPalette unchanged
+        let wp_classic = task_web_palette_for(false, false);
+        let classic_mine = resolve_task_card_visual(false, &theme::LIGHT, wp_classic, false, true);
+        assert_eq!(classic_mine.bg, wp_classic.card_bg);
+        assert_eq!(classic_mine.done_btn_radius, 3.0);
+
+        // 5. WCAG AA (>= 4.5:1) contrast check for all Web UI right-column text/surface pairs
+        let pairs: &[(&str, Color, Color)] = &[
+            ("light header on column_bg", rp_light.section_header_ink, rp_light.column_bg),
+            ("light label on card_bg", wp_light.label_ink, open_light.bg),
+            ("light label on my_task_bg", wp_light.label_ink, mine_light.bg),
+            ("light text on my_task_bg", wp_light.text_ink, mine_light.bg),
+            ("light meta on done_task_bg", wp_light.meta_ink, done_light.bg),
+            ("light done_btn_fg on done_btn_bg", open_light.done_btn_fg, open_light.done_btn_bg),
+            ("dark header on column_bg", rp_dark.section_header_ink, rp_dark.column_bg),
+            ("dark label on card_bg", wp_dark.label_ink, open_dark.bg),
+            ("dark label on my_task_bg", wp_dark.label_ink, mine_dark.bg),
+            ("dark text on my_task_bg", wp_dark.text_ink, mine_dark.bg),
+            ("dark meta on done_task_bg", wp_dark.meta_ink, done_dark.bg),
+            ("dark done_btn_fg on done_btn_bg", open_dark.done_btn_fg, open_dark.done_btn_bg),
+        ];
+        for &(label, fg, bg) in pairs {
+            let ratio = contrast_ratio(theme::color_to_rgba(fg), theme::color_to_rgba(bg));
+            assert!(
+                ratio >= 4.5,
+                "room_info Web UI pair '{label}' failed WCAG AA ({ratio:.2} < 4.5)"
+            );
+        }
     }
 }

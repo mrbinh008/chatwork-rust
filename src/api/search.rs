@@ -50,7 +50,12 @@ impl ChatworkClient {
         let pdata_primary = build_search_message_pdata(keyword, room_id, account_id, effective_page);
 
         let json = match self
-            .post_gateway("search_message.php", &[], pdata_primary)
+            .post_gateway_with_headers(
+                "search_message.php",
+                &[],
+                pdata_primary,
+                &[("x-cw-task-edit-multi-enabled", "true")],
+            )
             .await
         {
             Ok(v) => v,
@@ -168,8 +173,9 @@ pub fn parse_search_results(raw: &Value, fallback_room_id: Option<u64>) -> Searc
         });
     };
 
-    // 1. Direct list keys (`search_results`, `search_result`, `chat_list`, `message_list`, `messages`, `items`, `hits`, `list`)
+    // 1. Direct list/map keys (`msg_dat` is live Chatwork Web `search_message.php`'s primary key!)
     for key in [
+        "msg_dat",
         "search_results",
         "search_result",
         "chat_list",
@@ -242,6 +248,11 @@ pub fn parse_search_results(raw: &Value, fallback_room_id: Option<u64>) -> Searc
         })
     });
 
+    let max_results = result
+        .as_object()
+        .and_then(|o| pick_u64(o, &["max_results"]))
+        .map(|n| n as usize);
+
     let total_count = result
         .as_object()
         .and_then(|o| pick_u64(o, &["total_count", "total", "hit_num", "count"]))
@@ -252,7 +263,15 @@ pub fn parse_search_results(raw: &Value, fallback_room_id: Option<u64>) -> Searc
     let has_more = result
         .as_object()
         .and_then(|o| pick_bool(o, &["has_more", "has_next", "more"]))
-        .unwrap_or(total_count > results.len());
+        .unwrap_or_else(|| {
+            if total_count > results.len() {
+                true
+            } else if let Some(limit) = max_results.filter(|&n| n > 0) {
+                results.len() >= limit
+            } else {
+                false
+            }
+        });
 
     SearchResponse {
         results,
@@ -338,5 +357,64 @@ mod tests {
                 "opt": { "q": "bugfix", "aid": 2002, "page": 2 }
             })
         );
+    }
+
+    #[test]
+    fn parse_search_results_handles_live_msg_dat_and_max_results_cap() {
+        // Live Chatwork Web `search_message.php` response: `result.max_results` + `result.msg_dat` map
+        let live_under_cap = json!({
+            "status": { "success": true },
+            "result": {
+                "max_results": 200,
+                "msg_dat": {
+                    "2185000000000000101": {
+                        "aid": "100001",
+                        "id": "2185000000000000101",
+                        "msg": "Deploy checklist ok",
+                        "rid": "400000100",
+                        "tm": 1797500100,
+                        "utm": 0,
+                        "type": "normal"
+                    },
+                    "2185000000000000202": {
+                        "aid": "100002",
+                        "id": "2185000000000000202",
+                        "msg": "Release verified ok",
+                        "rid": "400000200",
+                        "tm": 1797500200,
+                        "utm": 1797500250,
+                        "type": "normal"
+                    }
+                }
+            }
+        });
+        let parsed = parse_search_results(&live_under_cap, None);
+        assert_eq!(parsed.results.len(), 2);
+        assert_eq!(parsed.total_count, 2);
+        assert!(
+            !parsed.has_more,
+            "2 results under max_results=200 must not claim has_more"
+        );
+        assert_eq!(parsed.results[0].message_id, "2185000000000000202");
+        assert_eq!(parsed.results[0].room_id, 400000200);
+        assert_eq!(parsed.results[0].account_id, 100002);
+        assert_eq!(parsed.results[1].message_id, "2185000000000000101");
+        assert_eq!(parsed.results[1].room_id, 400000100);
+
+        // When results reach `max_results`, `has_more` is cleanly inferred as true.
+        let live_at_cap = json!({
+            "status": { "success": true },
+            "result": {
+                "max_results": 2,
+                "msg_dat": {
+                    "101": { "aid": "100001", "id": "101", "msg": "first", "rid": "5001", "tm": 100 },
+                    "102": { "aid": "100002", "id": "102", "msg": "second", "rid": "5001", "tm": 200 }
+                }
+            }
+        });
+        let capped = parse_search_results(&live_at_cap, None);
+        assert_eq!(capped.results.len(), 2);
+        assert_eq!(capped.total_count, 2);
+        assert!(capped.has_more);
     }
 }

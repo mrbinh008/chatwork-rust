@@ -406,6 +406,15 @@ pub enum SidebarTab {
     User,
 }
 
+/// Top-level 3-tab sidebar switcher for the dedicated 100% Chatwork Web UI (`src/ui/web_classic/`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WebSidebarMode {
+    #[default]
+    Chat,
+    Mentions,
+    Bookmark,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum RoomFilter {
     #[default]
@@ -1022,6 +1031,156 @@ pub struct McpToolEntry {
     pub suggested_prompt_arg: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileField {
+    Name,
+    ChatworkId,
+    OrganizationName,
+    Department,
+    Title,
+    Address,
+    Url,
+    Mail,
+    TelOrganization,
+    TelExtension,
+    TelMobile,
+    Facebook,
+    Twitter,
+    Skype,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfilePrivacyField {
+    OrganizationName,
+    Department,
+    Title,
+    Address,
+    Url,
+    Mail,
+    TelOrganization,
+    TelExtension,
+    TelMobile,
+    Introduction,
+    Facebook,
+    Twitter,
+    Skype,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MyProfileFormState {
+    pub editing: bool,
+    pub loading: bool,
+    pub saving: bool,
+    pub uploading_avatar: bool,
+    pub uploading_cover: bool,
+    pub checking_cwid: bool,
+    pub loaded: bool,
+    pub cwid_original: String,
+    pub cwid_available: Option<bool>,
+    pub uneditable_items: Vec<String>,
+    pub name: String,
+    pub chatwork_id: String,
+    pub allow_search: bool,
+    pub organization_name: String,
+    pub department: String,
+    pub title: String,
+    pub address: String,
+    pub url: String,
+    pub mail: String,
+    pub tel_organization: String,
+    pub tel_extension: String,
+    pub tel_mobile: String,
+    pub facebook: String,
+    pub twitter: String,
+    pub skype: String,
+    pub cover_image_url: String,
+    pub privacy: crate::api::profile::ProfilePrivacySettings,
+    pub error: Option<String>,
+    pub status: Option<String>,
+}
+
+impl MyProfileFormState {
+    /// Returns `true` if `item` (e.g. `"name"`, `"orgname"`, `"department"`, `"title"`)
+    /// is NOT locked by the user's organization administrator.
+    pub fn is_editable(&self, item: &str) -> bool {
+        !self
+            .uneditable_items
+            .iter()
+            .any(|locked| locked.eq_ignore_ascii_case(item))
+    }
+
+    pub fn seed_from_user(&mut self, u: &UserProfile) {
+        if self.name.trim().is_empty() {
+            self.name = u.name.clone();
+        }
+        if self.chatwork_id.trim().is_empty() {
+            self.chatwork_id = u.chatwork_id.clone();
+            self.cwid_original = u.chatwork_id.clone();
+        }
+        if self.organization_name.trim().is_empty() {
+            self.organization_name = u.organization_name.clone();
+        }
+        if self.department.trim().is_empty() {
+            self.department = u.department.clone();
+        }
+        if self.title.trim().is_empty() {
+            self.title = u.title.clone();
+        }
+    }
+
+    pub fn apply_detail(&mut self, detail: &crate::api::profile::MyProfileDetail) {
+        self.loading = false;
+        self.loaded = true;
+        self.error = None;
+        self.uneditable_items = detail.uneditable_items.clone();
+        self.name = detail.account.name.clone();
+        self.chatwork_id = detail.account.chatwork_id.clone();
+        self.cwid_original = detail.account.chatwork_id.clone();
+        self.cwid_available = None;
+        self.allow_search = detail.allow_search;
+        self.organization_name = detail.account.organization_name.clone();
+        self.department = detail.account.department.clone();
+        self.title = detail.account.title.clone();
+        self.address = detail.account.address.clone();
+        self.url = detail.account.url.clone();
+        self.mail = detail.account.mail.clone();
+        self.tel_organization = detail.account.tel_organization.clone();
+        self.tel_extension = detail.account.tel_extension.clone();
+        self.tel_mobile = detail.account.tel_mobile.clone();
+        self.facebook = detail.account.facebook.clone();
+        self.twitter = detail.account.twitter.clone();
+        self.skype = detail.account.skype.clone();
+        self.cover_image_url = detail.account.cover_image_url.clone();
+        self.privacy = detail.privacy.clone();
+    }
+
+    pub fn to_update_request(
+        &self,
+        introduction: String,
+    ) -> crate::api::profile::UpdateMyProfileRequest {
+        crate::api::profile::UpdateMyProfileRequest {
+            name: self.name.clone(),
+            allow_search: self.allow_search,
+            chatwork_id: self.chatwork_id.clone(),
+            introduction,
+            organization_name: self.organization_name.clone(),
+            department: self.department.clone(),
+            title: self.title.clone(),
+            address: self.address.clone(),
+            url: self.url.clone(),
+            mail: self.mail.clone(),
+            tel_organization: self.tel_organization.clone(),
+            tel_extension: self.tel_extension.clone(),
+            tel_mobile: self.tel_mobile.clone(),
+            facebook: self.facebook.clone(),
+            twitter: self.twitter.clone(),
+            skype: self.skype.clone(),
+            privacy: self.privacy.clone(),
+            use_common_orgname: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SettingsModalState {
     pub active_tab: SettingsTab,
@@ -1049,6 +1208,7 @@ pub struct SettingsModalState {
     pub ai_models_error: Option<String>,
     pub theme_import_status: Option<Result<String, String>>,
     pub plugin_status: Option<Result<String, String>>,
+    pub profile_form: MyProfileFormState,
 }
 
 impl Default for SettingsModalState {
@@ -1078,6 +1238,7 @@ impl Default for SettingsModalState {
             ai_models_error: None,
             theme_import_status: None,
             plugin_status: None,
+            profile_form: MyProfileFormState::default(),
         }
     }
 }
@@ -1103,12 +1264,33 @@ pub struct UpdateModalState {
     pub checking_requested: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct MemberActionModalState {
+    pub account_id: u64,
+    pub room_id: Option<u64>,
+    pub name: String,
+    pub chatwork_id: String,
+    pub organization_name: String,
+    pub department: String,
+    pub title: String,
+    pub introduction: String,
+    pub mail: String,
+    pub url: String,
+    pub avatar_url: String,
+    pub role: Option<RoomRole>,
+    pub direct_room_id: Option<u64>,
+    pub show_full_profile: bool,
+    pub loading_profile: bool,
+    pub error: Option<String>,
+}
+
 /// Active top-level modal / dialog overlay
 #[derive(Debug, Default)]
 pub enum ActiveModal {
     #[default]
     None,
     GlobalSearch(GlobalSearchModalState),
+    MemberAction(MemberActionModalState),
     FileManager(FileManagerState),
     FolderEditor(FolderEditorState),
     MessagePreview(MessagePreviewState),
@@ -1179,6 +1361,10 @@ pub struct NativeAppState {
     pub selected_category_id: Option<String>,
     pub open_folder_menu_id: Option<String>,
     pub sidebar_other_users_collapsed: bool,
+    pub web_sidebar_mode: WebSidebarMode,
+    pub web_sidebar_collapsed: bool,
+    pub web_ai_panel_collapsed: bool,
+    pub web_category_dropdown_open: bool,
     pub active_room_id: Option<u64>,
     pub room_history_back: Vec<u64>,
     pub room_history_forward: Vec<u64>,
@@ -1221,14 +1407,20 @@ pub struct NativeAppState {
     pub mcp_server_bound_port: Option<u16>,
     pub mcp_server_error: Option<String>,
 
-    // --- Media Cache (Avatars & Inline Thumbnails) ---
+    // --- Media Cache (Avatars, Inline Thumbnails & Animated Emoticons) ---
     pub avatar_handles: HashMap<String, image::Handle>,
     pub avatar_lru_seq: HashMap<String, u64>,
     pub avatar_lru_clock: u64,
     pub media_inflight: HashSet<String>,
     pub media_failed_at: HashMap<String, Instant>,
+    pub animated_emoticons: HashMap<String, crate::storage::media_cache::AnimatedMedia>,
+    pub animation_elapsed_ms: u64,
 
-    // --- Modals, Popovers, Badges & Toasts ---
+    // --- Header Search & Modals, Popovers, Badges & Toasts ---
+    pub header_search_query: String,
+    pub header_search_input_id: Id,
+    pub global_search_input_id: Id,
+    pub my_profile_intro_editor: text_editor::Content,
     pub active_modal: ActiveModal,
     pub show_header_profile_menu: bool,
     pub header_quote_index: usize,
@@ -1279,6 +1471,10 @@ impl NativeAppState {
             selected_category_id: None,
             open_folder_menu_id: None,
             sidebar_other_users_collapsed: false,
+            web_sidebar_mode: WebSidebarMode::Chat,
+            web_sidebar_collapsed: false,
+            web_ai_panel_collapsed: false,
+            web_category_dropdown_open: false,
             active_room_id: None,
             room_history_back: Vec::new(),
             room_history_forward: Vec::new(),
@@ -1318,6 +1514,12 @@ impl NativeAppState {
             avatar_lru_clock: 0,
             media_inflight: HashSet::new(),
             media_failed_at: HashMap::new(),
+            animated_emoticons: HashMap::new(),
+            animation_elapsed_ms: 0,
+            header_search_query: String::new(),
+            header_search_input_id: Id::new("thk_header_search_input"),
+            global_search_input_id: Id::new("thk_global_search_input"),
+            my_profile_intro_editor: text_editor::Content::new(),
             active_modal: ActiveModal::None,
             show_header_profile_menu: false,
             header_quote_index: (SystemTime::now()
@@ -1539,10 +1741,15 @@ impl NativeAppState {
     /// clamping right panel down (min 210px) then sidebar down (min 185px) so the center chatbox
     /// keeps at least 400px whenever window width allows it and the Send button is never clipped.
     fn compute_effective_panel_widths(&self) -> (f32, f32, f32) {
+        let show_sb = !self.web_sidebar_collapsed;
         let show_rp = self.config.show_right_panel;
-        let splitters = if show_rp { 8.0 } else { 4.0 };
+        let splitters = (if show_sb { 4.0 } else { 0.0 }) + (if show_rp { 4.0 } else { 0.0 });
         let win_w = self.window_size.width.max(640.0);
-        let mut sb = self.config.sidebar_width.clamp(200.0, 420.0);
+        let mut sb = if show_sb {
+            self.config.sidebar_width.clamp(200.0, 420.0)
+        } else {
+            0.0
+        };
         let mut rp = if show_rp {
             self.config.right_panel_width.clamp(240.0, 520.0)
         } else {
@@ -1557,7 +1764,7 @@ impl NativeAppState {
                 rp -= shrink_rp;
                 deficit -= shrink_rp;
             }
-            if deficit > 0.0 && sb > 185.0 {
+            if show_sb && deficit > 0.0 && sb > 185.0 {
                 let shrink_sb = deficit.min(sb - 185.0);
                 sb -= shrink_sb;
             }
@@ -1741,6 +1948,25 @@ impl NativeAppState {
         !key.is_empty() && self.media_inflight.contains(key)
     }
 
+    /// Resolve the active animated GIF frame handle for a Chatwork reaction key (e.g. `"roger"`).
+    pub fn animated_icon_frame_for_reaction(&self, reaction_key: &str) -> Option<image::Handle> {
+        let filename = crate::domain::bbcode::emoticon_asset_filename_for_reaction(reaction_key)?;
+        let media = self.animated_emoticons.get(filename)?;
+        media.frame_at_ms(self.animation_elapsed_ms).cloned()
+    }
+
+    /// Resolve the active animated GIF frame handle for a Chatwork emoticon code (e.g. `":)"`, `"(bow)"`).
+    pub fn animated_icon_frame_for_code(&self, code: &str) -> Option<image::Handle> {
+        let filename = crate::domain::bbcode::emoticon_asset_filename_for_code(code)?;
+        let media = self.animated_emoticons.get(filename)?;
+        media.frame_at_ms(self.animation_elapsed_ms).cloned()
+    }
+
+    /// Smooth clockwise rotation angle (1200ms full turn) for animated SVG spinners.
+    pub fn animation_spin_radians(&self) -> iced::Radians {
+        iced::Radians(((self.animation_elapsed_ms % 1200) as f32 / 1200.0) * std::f32::consts::TAU)
+    }
+
     /// Folder preferences shortcut.
     pub fn folder_prefs(&self) -> &FolderPreferences {
         &self.config.folder_prefs
@@ -1867,6 +2093,19 @@ pub enum UiMessage {
 
     // --- Header & Global Navigation ---
     OpenGlobalSearch,
+    HeaderSearchQueryChanged(String),
+    HeaderSearchSubmit,
+    OpenMemberActionModal {
+        account_id: u64,
+        room_id: Option<u64>,
+    },
+    MemberActionToggleFullProfile(bool),
+    OpenDirectChatFromMember(u64),
+    OpenMemberWebProfile(String),
+    MentionMemberFromModal {
+        account_id: u64,
+        name: String,
+    },
     ToggleHeaderProfileMenu,
     NextHeaderQuote,
     QuickToggleTheme,
@@ -1911,6 +2150,10 @@ pub enum UiMessage {
     MarkRoomUnread(u64),
     SetSidebarTab(SidebarTab),
     ToggleSidebarOtherUsers,
+    WebSetSidebarMode(WebSidebarMode),
+    WebToggleSidebarCollapsed,
+    WebToggleAiPanelCollapsed,
+    WebToggleCategoryDropdown,
     OpenOrStartDirectChat(u64),
 
     // --- Timeline & Message Interactions ---
@@ -2091,6 +2334,8 @@ pub enum UiMessage {
     AiInsertResultToComposer(String),
     AiCopyResult(String),
     AiSelectRecentResult(u64),
+    AiDeleteRecentResult(u64),
+    AiClearRecentResults,
     AiToggleRecentResults,
     AiClearResult,
 
@@ -2319,8 +2564,33 @@ pub enum UiMessage {
 
     // --- Modal: OTA Updater ---
     UpdaterCheckNow,
+    UpdaterSelectVersion(String),
     UpdaterStartDownload,
     UpdaterInstallAndRestart,
+
+    // --- Modal: Settings -> My Profile Editor ---
+    MyProfileToggleEdit,
+    MyProfileLoadRequested,
+    MyProfileLoaded(Result<crate::api::profile::MyProfileDetail, String>),
+    MyProfileFieldChanged(ProfileField, String),
+    MyProfileIntroAction(text_editor::Action),
+    MyProfileAllowSearchToggled(bool),
+    MyProfilePrivacyChanged(ProfilePrivacyField, crate::api::profile::ProfilePrivacyScope),
+    MyProfileCheckChatworkId,
+    MyProfileChatworkIdChecked {
+        cwid: String,
+        result: Result<bool, String>,
+    },
+    MyProfileSaveRequested,
+    MyProfileSaved(Result<crate::api::models::Account, String>),
+    MyProfilePickAvatar,
+    MyProfileAvatarPicked(Option<PathBuf>),
+    MyProfileAvatarUploaded(Result<crate::api::models::Account, String>),
+    MyProfileAvatarPrivacyChanged(crate::api::profile::ProfilePrivacyScope),
+    MyProfilePickCover,
+    MyProfileCoverPicked(Option<PathBuf>),
+    MyProfileCoverUploaded(Result<crate::api::models::Account, String>),
+    MyProfileCoverPrivacyChanged(crate::api::profile::ProfilePrivacyScope),
 
     // --- Media Cache & Background Sync ---
     MediaLoaded {

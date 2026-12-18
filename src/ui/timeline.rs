@@ -1,5 +1,6 @@
 //! Center-top Chat Workspace view in Iced 0.14 (100% Web Chatwork Light & Dark mode):
-//! - Room Header (34px avatar, room name, pin toggle, readonly/mute badges, member avatars/count,
+//! - Room Header (48px / 28px avatar in Chatwork Web 100% UI mode; 52px / 34px otherwise:
+//!   room name, pin toggle, readonly/mute badges, member avatars/count pill,
 //!   Files, Chatwork Live, Room Settings, Info Panel toggle)
 //! - Full-Page Translation Status Banner (translated count, error count, hide/show original, stop)
 //! - Virtualized / Windowed Scrollable Message Timeline (date dividers, unread divider,
@@ -7,11 +8,12 @@
 
 use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use iced::alignment;
+use iced::border::Border;
 use iced::widget::{
     button, column, container, mouse_area, opaque, row, rule, scrollable, space, stack, text,
     tooltip,
 };
-use iced::{Color, Element, Length, Padding};
+use iced::{Background, Color, Element, Length, Padding, Shadow, Theme};
 
 use crate::domain::i18n::{format_translated_count, strings, Language};
 use crate::ui::icons;
@@ -61,9 +63,15 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
     // `timeline_area` NEVER shifts index when banners appear/disappear (preserving Scrollable state!).
     let timeline_area = render_timeline_area(state, &p, lang, s, room);
 
+    let header_rule = if theme::is_chatwork_web_ui_mode() {
+        rule::horizontal(1).style(theme::hr_rule)
+    } else {
+        rule::horizontal(1).style(theme::subtle_rule)
+    };
+
     let content = column![
         render_room_header(state, &p, lang, room),
-        rule::horizontal(1).style(theme::subtle_rule),
+        header_rule,
         banners,
         timeline_area,
     ]
@@ -94,7 +102,7 @@ fn render_empty_workspace<'a>(
             .color(p.text_primary)
             .shaping(text::Shaping::Advanced),
         text(s.select_room_prompt)
-            .size(13.5)
+            .size(14.0)
             .color(p.text_secondary)
             .shaping(text::Shaping::Advanced),
     ]
@@ -110,7 +118,118 @@ fn render_empty_workspace<'a>(
         .into()
 }
 
-/// Center top Room Header (52px height, matching Web Chatwork `#_roomTitle` bar).
+/// Room header dimensions `(header_height, room_avatar_size, member_avatar_size)`:
+/// Chatwork Web 100% mode uses compact 48px Maruni header with 28px room avatar;
+/// other themes keep the 52px header with 34px room avatar.
+fn room_header_metrics(web_ui: bool) -> (f32, f32, f32) {
+    if web_ui {
+        (48.0, 28.0, 20.0)
+    } else {
+        (52.0, 34.0, 22.0)
+    }
+}
+
+/// Authentic Chatwork Web Maruni tint for room header utility icons (`#2A477F` Light / `#86A9BB` Dark).
+fn web_header_icon_color(p: &ChatworkPalette, web_ui: bool) -> Color {
+    if web_ui {
+        if p.is_dark {
+            theme::hex(0x86A9BB)
+        } else {
+            theme::hex(0x2A477F)
+        }
+    } else {
+        p.text_secondary
+    }
+}
+
+/// Chatwork Web 100% date divider pill palette `(background, border, text)`.
+fn web_date_divider_colors(p: &ChatworkPalette) -> (Color, Color, Color) {
+    if p.is_dark {
+        (theme::hex(0x182D46), theme::hex(0x36506E), theme::hex(0x86A9BB))
+    } else {
+        (theme::hex(0xFFFFFF), theme::hex(0xD2DBE5), theme::hex(0x436475))
+    }
+}
+
+fn web_date_divider_pill_style(theme: &Theme) -> container::Style {
+    let p = theme::palette_from_theme(theme);
+    let (bg, border_color, fg) = web_date_divider_colors(&p);
+    container::Style {
+        background: Some(Background::Color(bg)),
+        text_color: Some(fg),
+        border: Border {
+            color: border_color,
+            width: 1.0,
+            radius: 12.0.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+fn web_member_count_pill_button(theme: &Theme, status: button::Status) -> button::Style {
+    let p = theme::palette_from_theme(theme);
+    let bg = match status {
+        button::Status::Hovered | button::Status::Pressed => p.surface_hover,
+        _ => p.surface_elevated,
+    };
+    button::Style {
+        background: Some(Background::Color(bg)),
+        text_color: web_header_icon_color(&p, true),
+        border: Border {
+            color: p.border_strong,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+fn web_readonly_badge_style(theme: &Theme) -> container::Style {
+    let p = theme::palette_from_theme(theme);
+    container::Style {
+        background: Some(Background::Color(p.surface_subtle)),
+        text_color: Some(p.text_secondary),
+        border: Border {
+            color: p.border_strong,
+            width: 1.0,
+            radius: 4.0.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+fn unread_divider_badge_style(theme: &Theme) -> container::Style {
+    let p = theme::palette_from_theme(theme);
+    let bg = p.unread_divider;
+    container::Style {
+        background: Some(Background::Color(bg)),
+        text_color: Some(theme::contrast_text_for(bg)),
+        border: Border {
+            color: Color::TRANSPARENT,
+            width: 0.0,
+            radius: 10.0.into(),
+        },
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// Completely frameless icon-only button style (no box, background, border, or shadow in any state).
+fn frameless_pin_button_style(theme: &Theme, _status: button::Status) -> button::Style {
+    let p = theme::palette_from_theme(theme);
+    button::Style {
+        background: None,
+        text_color: p.text_secondary,
+        border: Border::default(),
+        shadow: Shadow::default(),
+        snap: true,
+    }
+}
+
+/// Center top Room Header (48px in Chatwork Web 100% mode, 52px in other themes).
 fn render_room_header<'a>(
     state: &'a NativeAppState,
     p: &ChatworkPalette,
@@ -119,20 +238,28 @@ fn render_room_header<'a>(
 ) -> Element<'a, UiMessage> {
     let s = strings(lang);
     let room_id = room.room_id;
+    let web_ui = theme::is_chatwork_web_ui_mode();
+    let (header_height, room_avatar_size, member_avatar_size) = room_header_metrics(web_ui);
+    let util_icon_color = web_header_icon_color(p, web_ui);
 
-    // Room avatar
+    // Room avatar (smooth circular FilterMethod::Linear via `render_avatar`, no hard SDF border_radius)
     let room_avatar: Element<'a, UiMessage> = if room.room_type == RoomType::My
         && room.icon_url.is_empty()
     {
-        container(icons::icon(icons::my_chat(), 18.0, Color::WHITE))
-            .width(Length::Fixed(34.0))
-            .height(Length::Fixed(34.0))
-            .center_x(Length::Fixed(34.0))
-            .center_y(Length::Fixed(34.0))
-            .style(theme::avatar_circle(p.accent_primary))
-            .into()
+        let my_icon_size = if web_ui { 16.0 } else { 18.0 };
+        container(icons::icon(
+            icons::my_chat(),
+            my_icon_size,
+            theme::contrast_text_for(p.accent_primary),
+        ))
+        .width(Length::Fixed(room_avatar_size))
+        .height(Length::Fixed(room_avatar_size))
+        .center_x(Length::Fixed(room_avatar_size))
+        .center_y(Length::Fixed(room_avatar_size))
+        .style(theme::avatar_circle(p.accent_primary))
+        .into()
     } else {
-        render_avatar(state, &room.icon_url, room_id, &room.name, 34.0)
+        render_avatar(state, &room.icon_url, room_id, &room.name, room_avatar_size)
     };
 
     let center_w = state.effective_center_width();
@@ -149,46 +276,34 @@ fn render_room_header<'a>(
     .width(Length::Fill)
     .clip(true);
 
-    // 1-Click Pin / Unpin toggle (shows compact label on wide screens, icon-only when narrower)
+    // 1-Click frameless Pin / Unpin icon toggle (solid filled icon vs hollow outline — no button box)
+    let header_bg = if web_ui {
+        p.surface_elevated
+    } else {
+        p.timeline_bg
+    };
+    let pin_color = if room.sticky {
+        theme::readable_accent_fg(p, header_bg)
+    } else {
+        util_icon_color
+    };
     let pin_icon = if room.sticky {
-        icons::icon(icons::pin_filled(), 14.5, p.accent_primary)
+        icons::icon(icons::pin_filled(), 15.5, pin_color)
     } else {
-        icons::icon(icons::pin(), 14.5, p.text_secondary)
+        icons::icon(icons::pin(), 15.5, pin_color)
     };
-    let pin_btn = if center_w >= 680.0 {
-        let pin_label = match (lang, room.sticky) {
-            (Language::Vi, true) => "Đã ghim",
-            (Language::Vi, false) => "Ghim",
-            (Language::Ja, true) => "ピン留め済",
-            (Language::Ja, false) => "ピン留め",
-            (Language::En, true) => "Pinned",
-            (Language::En, false) => "Pin",
-        };
-        button(
-            row![
-                pin_icon,
-                text(pin_label)
-                    .size(11.5)
-                    .font(theme::font_semibold())
-                    .color(if room.sticky {
-                        p.accent_primary
-                    } else {
-                        p.text_secondary
-                    })
-                    .shaping(text::Shaping::Advanced),
-            ]
-            .spacing(4.0)
-            .align_y(alignment::Vertical::Center),
-        )
-        .padding([4, 8])
-        .style(theme::toolbar_button(room.sticky))
-        .on_press(UiMessage::ToggleRoomPin(room_id))
-    } else {
-        button(pin_icon)
-            .padding([5, 6])
-            .style(theme::toolbar_button(room.sticky))
-            .on_press(UiMessage::ToggleRoomPin(room_id))
-    };
+    let pin_btn = button(
+        container(pin_icon)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(Length::Fixed(26.0))
+    .height(Length::Fixed(26.0))
+    .padding(0)
+    .style(frameless_pin_button_style)
+    .on_press(UiMessage::ToggleRoomPin(room_id));
     let pin_widget = styled_tooltip(
         pin_btn,
         if room.sticky {
@@ -201,9 +316,9 @@ fn render_room_header<'a>(
 
     // 1-Click Mute / Unmute toggle right beside Pin
     let mute_icon = if room.is_muted {
-        icons::icon(icons::bell_off(), 14.5, p.warning)
+        icons::icon(icons::bell_off(), 15.0, p.warning)
     } else {
-        icons::icon(icons::bell(), 14.5, p.text_secondary)
+        icons::icon(icons::bell(), 15.0, util_icon_color)
     };
     let mute_btn = button(mute_icon)
         .padding([5, 6])
@@ -226,20 +341,25 @@ fn render_room_header<'a>(
         .width(Length::Fill);
 
     if room.is_readonly() {
-        let readonly_pill = container(
-            row![
-                icons::icon(icons::lock(), 11.5, p.text_secondary),
-                text(s.role_readonly)
-                    .size(11.0)
-                    .font(theme::font_semibold())
-                    .color(p.text_secondary)
-                    .shaping(text::Shaping::Advanced),
-            ]
-            .spacing(4.0)
-            .align_y(alignment::Vertical::Center),
-        )
-        .padding([2, 8])
-        .style(theme::muted_badge);
+        let readonly_inner = row![
+            icons::icon(icons::lock(), 12.0, p.text_secondary),
+            text(s.role_readonly)
+                .size(12.0)
+                .font(theme::font_semibold())
+                .color(p.text_secondary)
+                .shaping(text::Shaping::Advanced),
+        ]
+        .spacing(4.0)
+        .align_y(alignment::Vertical::Center);
+        let readonly_pill = if web_ui {
+            container(readonly_inner)
+                .padding([2, 8])
+                .style(web_readonly_badge_style)
+        } else {
+            container(readonly_inner)
+                .padding([2, 8])
+                .style(theme::muted_badge)
+        };
 
         let readonly_tip = match lang {
             Language::Vi => "Phòng chỉ đọc — khung nhập tin nhắn đã được ẩn",
@@ -266,7 +386,7 @@ fn render_room_header<'a>(
         .max(room.member_ids.len())
         .max(room.member_roles.len());
     if member_count > 0 || room.room_type == RoomType::Group {
-        let mut av_row = row![].spacing(3.0).align_y(alignment::Vertical::Center);
+        let mut av_row = row![].spacing(4.0).align_y(alignment::Vertical::Center);
         if !members.is_empty() {
             for m in members.iter().take(max_member_avatars) {
                 let av_url = if !m.avatar_url.trim().is_empty() {
@@ -275,7 +395,13 @@ fn render_room_header<'a>(
                     state.resolve_account_avatar_url(m.account_id)
                 };
                 let name = message_card::resolve_best_sender_name(state, m.account_id, &m.name);
-                av_row = av_row.push(render_avatar(state, &av_url, m.account_id, &name, 22.0));
+                av_row = av_row.push(render_avatar(
+                    state,
+                    &av_url,
+                    m.account_id,
+                    &name,
+                    member_avatar_size,
+                ));
             }
         } else if !room.member_ids.is_empty() {
             for &aid in room
@@ -286,22 +412,35 @@ fn render_room_header<'a>(
             {
                 let name = state.resolve_account_name(aid);
                 let av_url = state.resolve_account_avatar_url(aid);
-                av_row = av_row.push(render_avatar(state, &av_url, aid, &name, 22.0));
+                av_row = av_row.push(render_avatar(
+                    state,
+                    &av_url,
+                    aid,
+                    &name,
+                    member_avatar_size,
+                ));
             }
         } else {
-            av_row = av_row.push(icons::icon(icons::group(), 15.0, p.text_secondary));
+            av_row = av_row.push(icons::icon(icons::group(), 15.0, util_icon_color));
         }
         av_row = av_row.push(
             text(member_count.to_string())
                 .size(12.0)
                 .font(theme::font_semibold())
-                .color(p.text_secondary),
+                .color(util_icon_color),
         );
 
-        let members_btn = button(av_row)
-            .padding([4, 8])
-            .style(theme::ghost_button)
-            .on_press(UiMessage::ToggleRightPanel);
+        let members_btn = if web_ui {
+            button(av_row)
+                .padding([3, 8])
+                .style(web_member_count_pill_button)
+                .on_press(UiMessage::ToggleRightPanel)
+        } else {
+            button(av_row)
+                .padding([4, 8])
+                .style(theme::ghost_button)
+                .on_press(UiMessage::ToggleRightPanel)
+        };
 
         right_cluster = right_cluster.push(styled_tooltip(
             members_btn,
@@ -333,11 +472,11 @@ fn render_room_header<'a>(
 
     let mut tasks_inner = row![icons::icon(
         icons::tasks(),
-        15.5,
+        16.0,
         if tasks_highlighted {
             p.accent_primary
         } else {
-            p.text_secondary
+            util_icon_color
         },
     )]
     .spacing(4.0)
@@ -347,12 +486,12 @@ fn render_room_header<'a>(
         tasks_inner = tasks_inner.push(
             container(
                 text(open_task_count.to_string())
-                    .size(10.5)
+                    .size(12.0)
                     .font(theme::font_bold())
                     .color(if tasks_highlighted {
                         p.tag_reply_fg
                     } else {
-                        p.text_secondary
+                        util_icon_color
                     }),
             )
             .padding([1, 5])
@@ -386,7 +525,7 @@ fn render_room_header<'a>(
     ));
 
     // Quick File Manager button
-    let files_btn = button(icons::icon(icons::files(), 16.0, p.text_secondary))
+    let files_btn = button(icons::icon(icons::files(), 16.0, util_icon_color))
         .padding([6, 7])
         .style(theme::toolbar_button(false))
         .on_press(UiMessage::OpenFileManager(room_id));
@@ -397,7 +536,7 @@ fn render_room_header<'a>(
     ));
 
     // Chatwork Live video call button
-    let live_btn = button(icons::icon(icons::video(), 16.0, p.text_secondary))
+    let live_btn = button(icons::icon(icons::video(), 16.0, util_icon_color))
         .padding([6, 7])
         .style(theme::toolbar_button(false))
         .on_press(UiMessage::OpenChatworkLive(room_id));
@@ -408,7 +547,7 @@ fn render_room_header<'a>(
     ));
 
     // Room Settings button
-    let settings_btn = button(icons::icon(icons::settings(), 16.0, p.text_secondary))
+    let settings_btn = button(icons::icon(icons::settings(), 16.0, util_icon_color))
         .padding([6, 7])
         .style(theme::toolbar_button(false))
         .on_press(UiMessage::OpenRoomSettingsModal(room_id));
@@ -426,7 +565,7 @@ fn render_room_header<'a>(
         if info_active {
             p.accent_primary
         } else {
-            p.text_secondary
+            util_icon_color
         },
     ))
     .padding([6, 7])
@@ -445,9 +584,9 @@ fn render_room_header<'a>(
 
     container(header_row)
         .width(Length::Fill)
-        .height(Length::Fixed(52.0))
+        .height(Length::Fixed(header_height))
         .padding([0, if center_w < 560.0 { 10 } else { 16 }])
-        .center_y(Length::Fixed(52.0))
+        .center_y(Length::Fixed(header_height))
         .style(theme::room_header_bar)
         .into()
 }
@@ -493,7 +632,7 @@ fn render_connection_strip<'a>(
         strip = strip.push(
             button(
                 text(s.retry)
-                    .size(11.5)
+                    .size(12.0)
                     .font(theme::font_semibold())
                     .shaping(text::Shaping::Advanced),
             )
@@ -538,12 +677,12 @@ fn render_full_page_translate_banner<'a>(
     let info_cluster = row![
         icons::icon(icons::translate(), 16.0, p.accent_primary),
         text(s.translate_page_active)
-            .size(12.5)
+            .size(13.0)
             .font(theme::font_semibold())
             .color(p.accent_primary)
             .shaping(text::Shaping::Advanced),
         text(count_text)
-            .size(11.5)
+            .size(12.0)
             .color(if fp.error_count > 0 {
                 p.danger
             } else {
@@ -560,7 +699,7 @@ fn render_full_page_translate_banner<'a>(
         } else {
             s.translate_hide_original
         })
-        .size(11.5)
+        .size(12.0)
         .font(theme::font_semibold())
         .shaping(text::Shaping::Advanced),
     )
@@ -572,7 +711,7 @@ fn render_full_page_translate_banner<'a>(
         row![
             icons::icon(icons::close(), 12.0, p.danger),
             text(s.translate_stop)
-                .size(11.5)
+                .size(12.0)
                 .font(theme::font_semibold())
                 .color(p.danger)
                 .shaping(text::Shaping::Advanced),
@@ -615,7 +754,7 @@ fn render_timeline_area<'a>(
     if state.loading_room_messages && messages.is_empty() {
         return container(
             text(s.loading)
-                .size(13.5)
+                .size(14.0)
                 .color(p.text_secondary)
                 .shaping(text::Shaping::Advanced),
         )
@@ -634,7 +773,7 @@ fn render_timeline_area<'a>(
             column![
                 icons::icon(icons::my_chat(), 28.0, p.text_muted),
                 text(s.no_messages)
-                    .size(13.5)
+                    .size(14.0)
                     .color(p.text_secondary)
                     .shaping(text::Shaping::Advanced),
             ]
@@ -671,8 +810,19 @@ fn render_timeline_area<'a>(
         .get(&room.room_id)
         .copied()
         .unwrap_or(true);
+    let web_ui = theme::is_chatwork_web_ui_mode();
     let top_slot: Element<'a, UiMessage> = if state.loading_older_messages {
-        container(
+        let loading_pill = if web_ui {
+            let (_, _, fg) = web_date_divider_colors(p);
+            container(
+                text(s.loading)
+                    .size(12.0)
+                    .color(fg)
+                    .shaping(text::Shaping::Advanced),
+            )
+            .padding([4, 14])
+            .style(web_date_divider_pill_style)
+        } else {
             container(
                 text(s.loading)
                     .size(12.0)
@@ -680,12 +830,13 @@ fn render_timeline_area<'a>(
                     .shaping(text::Shaping::Advanced),
             )
             .padding([5, 14])
-            .style(theme::date_divider_pill),
-        )
-        .width(Length::Fill)
-        .center_x(Length::Fill)
-        .padding([10, 0])
-        .into()
+            .style(theme::date_divider_pill)
+        };
+        container(loading_pill)
+            .width(Length::Fill)
+            .center_x(Length::Fill)
+            .padding([10, 0])
+            .into()
     } else if start_idx > 0 || server_has_more {
         let label = if start_idx > 0 {
             format!("{} (+{})", s.load_older_messages, start_idx)
@@ -741,7 +892,7 @@ fn render_timeline_area<'a>(
             .as_deref()
             .is_some_and(|uid| uid == msg.message_id);
         if is_unread_divider {
-            list_items.push(render_unread_divider(s.unread_divider));
+            list_items.push(render_unread_divider(p, s.unread_divider));
         }
 
         // Consecutive sender grouping (same sender, same calendar date, <= 5 min apart,
@@ -801,9 +952,9 @@ fn render_timeline_area<'a>(
             jump_row = jump_row.push(
                 container(
                     text(room.unread_num.to_string())
-                        .size(10.5)
+                        .size(12.0)
                         .font(theme::font_bold())
-                        .color(Color::WHITE),
+                        .color(theme::contrast_text_for(p.badge_mention)),
                 )
                 .padding([1, 6])
                 .style(theme::mention_badge),
@@ -865,15 +1016,29 @@ fn render_date_divider<'a>(
         format!("{:02}/{:02}/{}", date.day(), date.month(), date.year())
     };
 
-    let pill = container(
-        text(label)
-            .size(11.0)
-            .font(theme::font_semibold())
-            .color(p.text_secondary)
-            .shaping(text::Shaping::Advanced),
-    )
-    .padding([3, 12])
-    .style(theme::date_divider_pill);
+    let web_ui = theme::is_chatwork_web_ui_mode();
+    let pill = if web_ui {
+        let (_, _, label_fg) = web_date_divider_colors(p);
+        container(
+            text(label)
+                .size(12.0)
+                .font(theme::font_semibold())
+                .color(label_fg)
+                .shaping(text::Shaping::Advanced),
+        )
+        .padding([3, 12])
+        .style(web_date_divider_pill_style)
+    } else {
+        container(
+            text(label)
+                .size(12.0)
+                .font(theme::font_semibold())
+                .color(p.text_secondary)
+                .shaping(text::Shaping::Advanced),
+        )
+        .padding([3, 12])
+        .style(theme::date_divider_pill)
+    };
 
     let divider = row![
         container(rule::horizontal(1).style(theme::subtle_rule)).width(Length::Fill),
@@ -894,21 +1059,25 @@ fn render_date_divider<'a>(
 }
 
 /// Red Chatwork "Unread messages" horizontal divider.
-fn render_unread_divider<'a>(label: &str) -> Element<'a, UiMessage> {
+fn render_unread_divider<'a>(p: &ChatworkPalette, label: &str) -> Element<'a, UiMessage> {
+    let web_ui = theme::is_chatwork_web_ui_mode();
+    let badge_fg = theme::contrast_text_for(p.unread_divider);
+    let line_thickness = if web_ui { 1 } else { 2 };
+
     let badge = container(
         text(label.to_string())
-            .size(11.0)
+            .size(12.0)
             .font(theme::font_bold())
-            .color(Color::WHITE)
+            .color(badge_fg)
             .shaping(text::Shaping::Advanced),
     )
-    .padding([3, 12])
-    .style(theme::mention_badge);
+    .padding([2, 12])
+    .style(unread_divider_badge_style);
 
     let divider = row![
-        container(rule::horizontal(2).style(theme::unread_rule)).width(Length::Fill),
+        container(rule::horizontal(line_thickness).style(theme::unread_rule)).width(Length::Fill),
         badge,
-        container(rule::horizontal(2).style(theme::unread_rule)).width(Length::Fill),
+        container(rule::horizontal(line_thickness).style(theme::unread_rule)).width(Length::Fill),
     ]
     .spacing(10.0)
     .align_y(alignment::Vertical::Center)
@@ -956,7 +1125,7 @@ fn render_room_error_banner<'a>(
             row![
                 icons::icon(icons::refresh(), 12.0, p.text_primary),
                 text(retry_label)
-                    .size(11.5)
+                    .size(12.0)
                     .font(theme::font_semibold())
                     .shaping(text::Shaping::Advanced),
             ]
@@ -1021,7 +1190,7 @@ fn render_room_error_empty_state<'a>(
         row![
             icons::icon(icons::refresh(), 14.0, p.text_on_accent),
             text(retry_label)
-                .size(12.5)
+                .size(13.0)
                 .font(theme::font_semibold())
                 .color(p.text_on_accent)
                 .shaping(text::Shaping::Advanced),
@@ -1040,7 +1209,7 @@ fn render_room_error_empty_state<'a>(
     if looks_auth_error {
         let relogin_btn = button(
             text(s.login_relogin)
-                .size(12.5)
+                .size(13.0)
                 .font(theme::font_semibold())
                 .shaping(text::Shaping::Advanced),
         )
@@ -1054,7 +1223,7 @@ fn render_room_error_empty_state<'a>(
         column![
             icons::icon(icons::alert(), 28.0, p.danger),
             text(title)
-                .size(14.5)
+                .size(15.0)
                 .font(theme::font_bold())
                 .color(p.text_primary)
                 .shaping(text::Shaping::Advanced),
@@ -1076,4 +1245,65 @@ fn render_room_error_empty_state<'a>(
         .center_y(Length::Fill)
         .padding(20)
         .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::themes::contrast_ratio;
+
+    #[test]
+    fn chatwork_web_ui_mode_header_and_divider_specs_match_maruni_and_wcag_aa() {
+        // 1. Header metrics: 48px / 28px avatar in Web UI mode, 52px / 34px otherwise
+        assert_eq!(room_header_metrics(true), (48.0, 28.0, 20.0));
+        assert_eq!(room_header_metrics(false), (52.0, 34.0, 22.0));
+
+        // 2. Light Maruni (chatwork-web-100)
+        let (_, web_light) = theme::resolve_builtin_palette("chatwork-web-100")
+            .expect("chatwork-web-100 built-in theme must exist");
+        assert_eq!(web_header_icon_color(&web_light, true), theme::hex(0x2A477F));
+        assert_eq!(
+            web_header_icon_color(&web_light, false),
+            web_light.text_secondary
+        );
+        let (l_bg, l_border, l_fg) = web_date_divider_colors(&web_light);
+        assert_eq!(l_bg, theme::hex(0xFFFFFF));
+        assert_eq!(l_border, theme::hex(0xD2DBE5));
+        assert_eq!(l_fg, theme::hex(0x436475));
+        assert!(
+            contrast_ratio(theme::color_to_rgba(l_fg), theme::color_to_rgba(l_bg)) >= 4.5,
+            "Web Light date divider label must pass WCAG AA"
+        );
+        assert!(
+            contrast_ratio(
+                theme::color_to_rgba(theme::contrast_text_for(web_light.unread_divider)),
+                theme::color_to_rgba(web_light.unread_divider)
+            ) >= 4.5,
+            "Web Light unread divider label must pass WCAG AA"
+        );
+
+        // 3. Dark Maruni (chatwork-web-dark-100)
+        let (_, web_dark) = theme::resolve_builtin_palette("chatwork-web-dark-100")
+            .expect("chatwork-web-dark-100 built-in theme must exist");
+        assert_eq!(web_header_icon_color(&web_dark, true), theme::hex(0x86A9BB));
+        assert_eq!(
+            web_header_icon_color(&web_dark, false),
+            web_dark.text_secondary
+        );
+        let (d_bg, d_border, d_fg) = web_date_divider_colors(&web_dark);
+        assert_eq!(d_bg, theme::hex(0x182D46));
+        assert_eq!(d_border, theme::hex(0x36506E));
+        assert_eq!(d_fg, theme::hex(0x86A9BB));
+        assert!(
+            contrast_ratio(theme::color_to_rgba(d_fg), theme::color_to_rgba(d_bg)) >= 4.5,
+            "Web Dark date divider label must pass WCAG AA"
+        );
+        assert!(
+            contrast_ratio(
+                theme::color_to_rgba(theme::contrast_text_for(web_dark.unread_divider)),
+                theme::color_to_rgba(web_dark.unread_divider)
+            ) >= 4.5,
+            "Web Dark unread divider label must pass WCAG AA"
+        );
+    }
 }
