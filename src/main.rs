@@ -87,15 +87,13 @@ fn main() {
     init_tracing();
 
     let config = AppConfig::load();
-    let initial_icon_variant = tray::normalize_icon_variant(
-        config.app_icon.as_deref().unwrap_or("original"),
-    );
-
     #[cfg(any(windows, target_os = "macos"))]
-    notification::register_app_user_model_id_for_variant(initial_icon_variant);
-
-    #[cfg(target_os = "macos")]
-    taskbar::set_macos_dock_icon_for_variant(initial_icon_variant);
+    {
+        let initial_icon_variant = tray::normalize_icon_variant(
+            config.app_icon.as_deref().unwrap_or("original"),
+        );
+        notification::register_app_user_model_id_for_variant(initial_icon_variant);
+    }
 
     // Default to smooth hardware GPU (`wgpu` + `WGPU_BACKEND=dx12` on Windows) for 60fps rendering,
     // crisp circular `border_radius` avatars, and zero Vulkan/Intel ICD driver bloat.

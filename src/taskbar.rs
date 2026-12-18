@@ -310,6 +310,38 @@ fn badge_png_for_count(count: u32) -> &'static [u8] {
     }
 }
 
+/// Return the already-initialized macOS `NSApp` pointer ONLY when `NSApplication`
+/// has already been bootstrapped (e.g. by `winit`/`iced` or `tao`) and we are executing
+/// on the AppKit main thread.
+///
+/// Never calls `[NSApplication sharedApplication]` lazily, so headless unit tests
+/// (e.g. macOS CI without a WindowServer session) return `None` cleanly without
+/// triggering `SIGTRAP` inside AppKit/SkyLight.
+#[cfg(target_os = "macos")]
+#[allow(unexpected_cfgs)]
+unsafe fn active_ns_application() -> Option<*mut objc::runtime::Object> {
+    use objc::runtime::{Class, Object, BOOL, YES};
+    use objc::{msg_send, sel, sel_impl};
+
+    #[link(name = "AppKit", kind = "framework")]
+    extern "C" {
+        static NSApp: *mut Object;
+    }
+
+    let app = NSApp;
+    if app.is_null() {
+        return None;
+    }
+
+    let thread_cls = Class::get("NSThread")?;
+    let is_main: BOOL = msg_send![thread_cls, isMainThread];
+    if is_main != YES {
+        return None;
+    }
+
+    Some(app)
+}
+
 /// Flash the taskbar icon on Windows (`FLASHW_TRAY | FLASHW_TIMERNOFG`) or bounce the
 /// Dock icon once on macOS (`NSInformationalRequest = 10`) until the app is focused.
 #[cfg_attr(target_os = "macos", allow(unexpected_cfgs))]
@@ -333,15 +365,12 @@ pub fn flash_window_hwnd(hwnd: isize) {
     #[cfg(target_os = "macos")]
     unsafe {
         let _ = hwnd;
-        use objc::runtime::{Class, Object};
         use objc::{msg_send, sel, sel_impl};
-        if let Some(cls) = Class::get("NSApplication") {
-            let app: *mut Object = msg_send![cls, sharedApplication];
-            if !app.is_null() {
-                // NSInformationalRequest = 10: bounces Dock icon once when unfocused.
-                let _: isize = msg_send![app, requestUserAttention: 10usize];
-            }
-        }
+        let Some(app) = active_ns_application() else {
+            return;
+        };
+        // NSInformationalRequest = 10: bounces Dock icon once when unfocused.
+        let _: isize = msg_send![app, requestUserAttention: 10usize];
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
@@ -416,16 +445,14 @@ pub fn present_window_hwnd(hwnd: isize) {
     #[cfg(target_os = "macos")]
     unsafe {
         let _ = hwnd;
-        use objc::runtime::{Class, Object, YES};
+        use objc::runtime::{Object, YES};
         use objc::{msg_send, sel, sel_impl};
-        if let Some(cls) = Class::get("NSApplication") {
-            let app: *mut Object = msg_send![cls, sharedApplication];
-            if !app.is_null() {
-                let nil: *mut Object = std::ptr::null_mut();
-                let _: () = msg_send![app, unhide: nil];
-                let _: () = msg_send![app, activateIgnoringOtherApps: YES];
-            }
-        }
+        let Some(app) = active_ns_application() else {
+            return;
+        };
+        let nil: *mut Object = std::ptr::null_mut();
+        let _: () = msg_send![app, unhide: nil];
+        let _: () = msg_send![app, activateIgnoringOtherApps: YES];
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
@@ -441,6 +468,10 @@ pub fn set_macos_dock_icon_for_variant(variant: &str) {
         use objc::runtime::{Class, Object};
         use objc::{msg_send, sel, sel_impl};
 
+        let Some(app) = active_ns_application() else {
+            return;
+        };
+
         let png_bytes: &[u8] = match crate::tray::normalize_icon_variant(variant) {
             "thk-signature" => include_bytes!("../assets/thk_signature.png"),
             "dog" => include_bytes!("../assets/thk_dog.png"),
@@ -452,25 +483,18 @@ pub fn set_macos_dock_icon_for_variant(variant: &str) {
         };
         let pool: *mut Object = msg_send![pool_cls, new];
 
-        if let (Some(app_cls), Some(data_cls), Some(img_cls)) = (
-            Class::get("NSApplication"),
-            Class::get("NSData"),
-            Class::get("NSImage"),
-        ) {
-            let app: *mut Object = msg_send![app_cls, sharedApplication];
-            if !app.is_null() {
-                let ns_data: *mut Object = msg_send![
-                    data_cls,
-                    dataWithBytes: png_bytes.as_ptr() as *const std::ffi::c_void
-                    length: png_bytes.len()
-                ];
-                if !ns_data.is_null() {
-                    let img_alloc: *mut Object = msg_send![img_cls, alloc];
-                    let img: *mut Object = msg_send![img_alloc, initWithData: ns_data];
-                    if !img.is_null() {
-                        let _: () = msg_send![app, setApplicationIconImage: img];
-                        let _: () = msg_send![img, release];
-                    }
+        if let (Some(data_cls), Some(img_cls)) = (Class::get("NSData"), Class::get("NSImage")) {
+            let ns_data: *mut Object = msg_send![
+                data_cls,
+                dataWithBytes: png_bytes.as_ptr() as *const std::ffi::c_void
+                length: png_bytes.len()
+            ];
+            if !ns_data.is_null() {
+                let img_alloc: *mut Object = msg_send![img_cls, alloc];
+                let img: *mut Object = msg_send![img_alloc, initWithData: ns_data];
+                if !img.is_null() {
+                    let _: () = msg_send![app, setApplicationIconImage: img];
+                    let _: () = msg_send![img, release];
                 }
             }
         }
@@ -487,27 +511,25 @@ fn set_macos_dock_badge(count: u32) {
     use std::ffi::CString;
 
     unsafe {
+        let Some(app) = active_ns_application() else {
+            return;
+        };
         let Some(pool_cls) = Class::get("NSAutoreleasePool") else {
             return;
         };
         let pool: *mut Object = msg_send![pool_cls, new];
-        if let Some(cls) = Class::get("NSApplication") {
-            let app: *mut Object = msg_send![cls, sharedApplication];
-            if !app.is_null() {
-                let dock_tile: *mut Object = msg_send![app, dockTile];
-                if !dock_tile.is_null() {
-                    if count == 0 {
-                        let nil: *mut Object = std::ptr::null_mut();
-                        let _: () = msg_send![dock_tile, setBadgeLabel: nil];
-                    } else {
-                        let label_str = crate::notification::format_badge_count(count);
-                        if let Some(str_cls) = Class::get("NSString") {
-                            let c_str = CString::new(label_str).unwrap_or_default();
-                            let ns_str: *mut Object =
-                                msg_send![str_cls, stringWithUTF8String: c_str.as_ptr()];
-                            let _: () = msg_send![dock_tile, setBadgeLabel: ns_str];
-                        }
-                    }
+        let dock_tile: *mut Object = msg_send![app, dockTile];
+        if !dock_tile.is_null() {
+            if count == 0 {
+                let nil: *mut Object = std::ptr::null_mut();
+                let _: () = msg_send![dock_tile, setBadgeLabel: nil];
+            } else {
+                let label_str = crate::notification::format_badge_count(count);
+                if let Some(str_cls) = Class::get("NSString") {
+                    let c_str = CString::new(label_str).unwrap_or_default();
+                    let ns_str: *mut Object =
+                        msg_send![str_cls, stringWithUTF8String: c_str.as_ptr()];
+                    let _: () = msg_send![dock_tile, setBadgeLabel: ns_str];
                 }
             }
         }
@@ -545,6 +567,8 @@ mod tests {
         flash_window_hwnd(0);
         stop_flash_window_hwnd(0);
         present_window_hwnd(0);
+        #[cfg(target_os = "macos")]
+        set_macos_dock_icon_for_variant("original");
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 Cả **Windows (DirectX 12 / `--software`)** và **macOS Universal (`arm64` + `x86_64`, Metal GPU)** dùng chung một kiến trúc **Pure Rust Native UI** (không chạy WebView cho giao diện chính, không đóng gói Electron hay Node.js), giảm hơn 70% RAM (~121 MB DX12 / ~41 MB `--software`, 0 tiến trình WebView2 con). WebView hệ thống chỉ được mở tạm khi đăng nhập SSO hoặc mở mini app độc lập (`--auth-login` / `--mini-app`).
 
-**Phiên bản trong mã nguồn: 2.26.24** · [Tải ứng dụng](https://github.com/mrbinh008/chatwork-rust/releases/latest) · [Lịch sử phát hành](https://github.com/mrbinh008/chatwork-rust/releases) · [Plugin SDK](docs/PLUGIN_SDK.md)
+**Phiên bản trong mã nguồn: 2.26.25** · [Tải ứng dụng](https://github.com/mrbinh008/chatwork-rust/releases/latest) · [Lịch sử phát hành](https://github.com/mrbinh008/chatwork-rust/releases) · [Plugin SDK](docs/PLUGIN_SDK.md)
 
 ## Mục lục
 

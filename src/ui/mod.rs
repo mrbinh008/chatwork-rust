@@ -3113,6 +3113,7 @@ impl NativeApp {
                     crate::menu::init_menu_for_nsapp(&menu);
                     self.app_menu = Some(menu);
                     let icon_variant = self.state.config.icon_variant().as_str().to_string();
+                    crate::taskbar::set_macos_dock_icon_for_variant(&icon_variant);
                     self.tray_icon = crate::tray::build_tray_for_variant(&icon_variant);
                     self.sync_os_badges();
                 }
