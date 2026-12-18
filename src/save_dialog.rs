@@ -1,12 +1,17 @@
-use std::{io, path::{Path, PathBuf}};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 /// Native Save As dialog, owned by the main app window where supported.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct SaveDialog {
     #[cfg(windows)]
     owner: isize,
 }
 
 impl SaveDialog {
+    /// Create a Save As dialog owned by a `tao::window::Window` (preserved for `--legacy-webview`).
     pub fn new(_window: &tao::window::Window) -> Self {
         Self {
             #[cfg(windows)]
@@ -17,24 +22,70 @@ impl SaveDialog {
         }
     }
 
+    /// Create a Save As dialog owned by a raw Win32 `HWND` (`isize`) from Iced/winit.
+    /// On macOS/Linux the `hwnd` argument is ignored and the platform native dialog is shown.
+    pub fn from_hwnd(hwnd: isize) -> Self {
+        #[cfg(windows)]
+        {
+            Self { owner: hwnd }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = hwnd;
+            Self {}
+        }
+    }
+
+    /// Create an unowned Save As dialog (safe to invoke from background/async tasks in Iced).
+    pub fn unowned() -> Self {
+        Self::from_hwnd(0)
+    }
+
     #[cfg(windows)]
     pub fn choose(&self, suggested: &Path) -> io::Result<Option<PathBuf>> {
-        use std::{ffi::OsString, os::windows::ffi::{OsStrExt, OsStringExt}};
+        use std::{
+            ffi::OsString,
+            os::windows::ffi::{OsStrExt, OsStringExt},
+        };
         use windows_native::*;
 
         let mut filename = vec![0u16; 32_768];
-        let name: Vec<u16> = suggested.file_name().unwrap_or_default().encode_wide().collect();
-        if name.len() >= filename.len() { return Err(io::Error::new(io::ErrorKind::InvalidInput, "Filename is too long")); }
+        let name: Vec<u16> = suggested
+            .file_name()
+            .unwrap_or_default()
+            .encode_wide()
+            .collect();
+        if name.len() >= filename.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Filename is too long",
+            ));
+        }
         filename[..name.len()].copy_from_slice(&name);
         // canonicalize() may return a verbatim Windows path; the shell dialog uses normal paths.
         let directory = suggested.parent().unwrap_or(Path::new(""));
         let directory_text = directory.to_string_lossy();
-        let directory_text = directory_text.strip_prefix(r"\\?\UNC\").map(|path| format!(r"\\{path}"))
-            .unwrap_or_else(|| directory_text.strip_prefix(r"\\?\").unwrap_or(&directory_text).to_string());
+        let directory_text = directory_text
+            .strip_prefix(r"\\?\UNC\")
+            .map(|path| format!(r"\\{path}"))
+            .unwrap_or_else(|| {
+                directory_text
+                    .strip_prefix(r"\\?\")
+                    .unwrap_or(&directory_text)
+                    .to_string()
+            });
         let directory: Vec<u16> = directory_text.encode_utf16().chain(Some(0)).collect();
-        let title: Vec<u16> = "THK-Chat — Lưu file".encode_utf16().chain(Some(0)).collect();
+        let title: Vec<u16> = "THK-Chat — Lưu file"
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
         let filter: Vec<u16> = "All files (*.*)\0*.*\0\0".encode_utf16().collect();
-        let extension: Vec<u16> = suggested.extension().unwrap_or_default().encode_wide().chain(Some(0)).collect();
+        let extension: Vec<u16> = suggested
+            .extension()
+            .unwrap_or_default()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
         let mut dialog = OPENFILENAMEW {
             lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
             hwndOwner: self.owner as _,
@@ -45,58 +96,89 @@ impl SaveDialog {
             lpstrInitialDir: directory.as_ptr(),
             lpstrTitle: title.as_ptr(),
             lpstrDefExt: extension.as_ptr(),
-            Flags: OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY,
+            Flags: OFN_EXPLORER
+                | OFN_NOCHANGEDIR
+                | OFN_PATHMUSTEXIST
+                | OFN_OVERWRITEPROMPT
+                | OFN_HIDEREADONLY,
             ..Default::default()
         };
         if unsafe { GetSaveFileNameW(&mut dialog) } != 0 {
-            let length = filename.iter().position(|ch| *ch == 0).unwrap_or(filename.len());
-            Ok(Some(PathBuf::from(OsString::from_wide(&filename[..length]))))
+            let length = filename
+                .iter()
+                .position(|ch| *ch == 0)
+                .unwrap_or(filename.len());
+            Ok(Some(PathBuf::from(OsString::from_wide(
+                &filename[..length],
+            ))))
         } else {
             let error = unsafe { CommDlgExtendedError() };
-            if error == 0 { Ok(None) } else { Err(io::Error::other(format!("Cannot open Save As dialog ({error:#x})"))) }
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn choose(&self, suggested: &Path) -> io::Result<Option<PathBuf>> {
-        use objc::{class, msg_send, sel, sel_impl, runtime::{Object, NO, YES}};
-        use std::{ffi::CStr, os::unix::ffi::OsStrExt};
-        unsafe {
-            let pool: *mut Object = msg_send![class!(NSAutoreleasePool), new];
-            let panel: *mut Object = msg_send![class!(NSSavePanel), savePanel];
-            if panel.is_null() {
-                let _: () = msg_send![pool, drain];
-                return Err(io::Error::other("Cannot open Save As dialog"));
+            if error == 0 {
+                Ok(None)
+            } else {
+                Err(io::Error::other(format!(
+                    "Cannot open Save As dialog ({error:#x})"
+                )))
             }
-            let name = suggested.file_name().unwrap_or_default().as_bytes();
-            let name_string: *mut Object = msg_send![class!(NSString), alloc];
-            let name_string: *mut Object = msg_send![name_string, initWithBytes:name.as_ptr() length:name.len() encoding:4usize];
-            let _: () = msg_send![panel, setNameFieldStringValue:name_string];
-            let _: () = msg_send![name_string, release];
-            let directory = suggested.parent().unwrap_or(Path::new("/")).as_os_str().as_bytes();
-            let directory_string: *mut Object = msg_send![class!(NSString), alloc];
-            let directory_string: *mut Object = msg_send![directory_string, initWithBytes:directory.as_ptr() length:directory.len() encoding:4usize];
-            let directory_url: *mut Object = msg_send![class!(NSURL), fileURLWithPath:directory_string isDirectory:YES];
-            let _: () = msg_send![panel, setDirectoryURL:directory_url];
-            let _: () = msg_send![directory_string, release];
-            let _: () = msg_send![panel, setCanCreateDirectories:YES];
-            let _: () = msg_send![panel, setExtensionHidden:NO];
-            let response: isize = msg_send![panel, runModal];
-            let result = if response == 1 {
-                let url: *mut Object = msg_send![panel, URL];
-                let path: *const std::os::raw::c_char = msg_send![url, fileSystemRepresentation];
-                if path.is_null() { Err(io::Error::other("No save location was selected")) }
-                else { Ok(Some(PathBuf::from(std::ffi::OsStr::from_bytes(CStr::from_ptr(path).to_bytes())))) }
-            } else { Ok(None) };
-            let _: () = msg_send![pool, drain];
-            result
         }
     }
 
-    #[cfg(not(any(windows, target_os = "macos")))]
-    pub fn choose(&self, _suggested: &Path) -> io::Result<Option<PathBuf>> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "Save As dialog is unavailable on this platform"))
+    /// On macOS and Linux, delegate to `rfd::FileDialog` which automatically dispatches
+    /// `NSSavePanel` onto the AppKit main thread (`dispatch2::run_on_main`) so calls from
+    /// Tokio `spawn_blocking` tasks never trigger `NSInternalInconsistencyException`.
+    #[cfg(not(windows))]
+    pub fn choose(&self, suggested: &Path) -> io::Result<Option<PathBuf>> {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("THK-Chat — Lưu file")
+            .set_can_create_directories(true);
+        if let Some(parent) = suggested.parent().filter(|p| !p.as_os_str().is_empty()) {
+            dialog = dialog.set_directory(parent);
+        }
+        if let Some(name) = suggested.file_name().and_then(|n| n.to_str()) {
+            dialog = dialog.set_file_name(name);
+        }
+        Ok(dialog.save_file())
     }
+
+    /// Open a native Save As dialog with a specific extension filter (e.g. JSON export).
+    pub fn choose_with_filter(
+        &self,
+        suggested: &Path,
+        filter_name: &str,
+        extensions: &[&str],
+    ) -> io::Result<Option<PathBuf>> {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("THK-Chat — Lưu file")
+            .set_can_create_directories(true);
+        if !extensions.is_empty() {
+            dialog = dialog.add_filter(filter_name, extensions);
+        }
+        if let Some(parent) = suggested.parent().filter(|p| !p.as_os_str().is_empty()) {
+            dialog = dialog.set_directory(parent);
+        }
+        if let Some(name) = suggested.file_name().and_then(|n| n.to_str()) {
+            dialog = dialog.set_file_name(name);
+        }
+        Ok(dialog.save_file())
+    }
+}
+
+/// Open a cross-platform native single-file Open dialog (e.g. Import Folder Tree JSON).
+pub fn pick_open_file(title: &str, filters: &[(&str, &[&str])]) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new().set_title(title);
+    for (name, exts) in filters {
+        dialog = dialog.add_filter(*name, exts);
+    }
+    dialog.pick_file()
+}
+
+/// Open a cross-platform native multi-file Open dialog (e.g. Attach files in Composer).
+pub fn pick_open_files(title: &str, filters: &[(&str, &[&str])]) -> Vec<PathBuf> {
+    let mut dialog = rfd::FileDialog::new().set_title(title);
+    for (name, exts) in filters {
+        dialog = dialog.add_filter(*name, exts);
+    }
+    dialog.pick_files().unwrap_or_default()
 }
 
 // OPENFILENAMEW ABI from the Windows SDK. Link the existing system import
@@ -133,7 +215,9 @@ mod windows_native {
         pub FlagsEx: u32,
     }
     impl Default for OPENFILENAMEW {
-        fn default() -> Self { unsafe { std::mem::zeroed() } }
+        fn default() -> Self {
+            unsafe { std::mem::zeroed() }
+        }
     }
     pub const OFN_EXPLORER: u32 = 0x0008_0000;
     pub const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
@@ -144,5 +228,17 @@ mod windows_native {
     extern "system" {
         pub fn GetSaveFileNameW(dialog: *mut OPENFILENAMEW) -> i32;
         pub fn CommDlgExtendedError() -> u32;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constructs_from_hwnd_and_unowned() {
+        let _unowned = SaveDialog::unowned();
+        let _default = SaveDialog::default();
+        let _owned = SaveDialog::from_hwnd(12345);
     }
 }

@@ -11,15 +11,15 @@
     <key>CFBundleIdentifier</key>
     <string>com.thk.chat</string>
     <key>CFBundleVersion</key>
-    <string>2.26.22</string>
+    <string>2.26.23</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.26.22</string>
+    <string>2.26.23</string>
     <key>CFBundleExecutable</key>
     <string>chatwork</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon.icns</string>
     <key>LSMinimumSystemVersion</key>
-    <string>10.15</string>
+    <string>11.0</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSSupportsAutomaticGraphicsSwitching</key>

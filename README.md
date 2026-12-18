@@ -1,10 +1,10 @@
 # THK-Chat Desktop
 
-Ứng dụng desktop cho Chatwork, kết hợp giao diện web Chatwork với các tiện ích làm việc của THK: tổ chức danh mục theo cây, định dạng nội dung, tạo mẫu nghỉ phép/Pull Request và quản lý tệp đính kèm.
+Ứng dụng desktop thuần **100% Pure Rust + Iced 0.14 Native UI** cho Chatwork, tích hợp sẵn bộ công cụ làm việc toàn diện của THK: tổ chức danh mục theo cây thư mục nhiều cấp, định dạng BBCode, mẫu Pull Request/Quick Leave, quản lý & xem trước tệp đính kèm, **Trợ lý AI (15 Provider)**, **Hẹn giờ gửi tin**, **Lịch Calendar trong My Tasks**, **Multiple Themes (10 Theme chuẩn WCAG 2.1)** và **Nền tảng Plugin mở rộng 2 lớp** ([`docs/PLUGIN_SDK.md`](docs/PLUGIN_SDK.md)).
 
-Windows sử dụng **Rust + WebView2**; macOS sử dụng **Swift + AppKit + WKWebView**. Ứng dụng dùng WebView của hệ thống, không đóng gói Electron hoặc Node.js để chạy.
+Cả **Windows (DirectX 12 / `--software`)** và **macOS Universal (`arm64` + `x86_64`, Metal GPU)** dùng chung một kiến trúc **Pure Rust Native UI** (không chạy WebView cho giao diện chính, không đóng gói Electron hay Node.js), giảm hơn 70% RAM (~121 MB DX12 / ~41 MB `--software`, 0 tiến trình WebView2 con). WebView hệ thống chỉ được mở tạm khi đăng nhập SSO hoặc mở mini app độc lập (`--auth-login` / `--mini-app`).
 
-**Phiên bản trong mã nguồn: 2.26.22** · [Tải ứng dụng](https://github.com/mrbinh008/chatwork-rust/releases/latest) · [Lịch sử phát hành](https://github.com/mrbinh008/chatwork-rust/releases)
+**Phiên bản trong mã nguồn: 2.26.23** · [Tải ứng dụng](https://github.com/mrbinh008/chatwork-rust/releases/latest) · [Lịch sử phát hành](https://github.com/mrbinh008/chatwork-rust/releases) · [Plugin SDK](docs/PLUGIN_SDK.md)
 
 ## Mục lục
 
@@ -19,44 +19,46 @@ Windows sử dụng **Rust + WebView2**; macOS sử dụng **Swift + AppKit + WK
 
 ## Giới thiệu hệ thống
 
-THK-Chat gồm hai phần:
+THK-Chat được xây dựng thống nhất bằng **100% Pure Rust** cho cả Windows và macOS:
 
-1. **Host desktop native** quản lý cửa sổ, menu, khay hệ thống/menu bar, thông báo, tải file và cập nhật ứng dụng.
-2. **Giao diện Chatwork và Toolkit** chạy trong WebView. Chatwork cung cấp đăng nhập, phòng chat, tin nhắn, liên lạc và phân quyền; Toolkit bổ sung công cụ trên chính giao diện đó.
+1. **Giao diện Native UI (`Iced 0.14`)**: dựng giao diện bằng GPU native (**DirectX 12** / `--software` `tiny-skia` trên Windows; **Metal** trên macOS Universal `arm64` + `x86_64`), hỗ trợ **10 Theme chuẩn WCAG 2.1**, **External Theme Plugins (`.json`)**, cây thư mục nhiều cấp, cột Task 1:1 Web Chatwork, **Lịch Calendar trong My Tasks**, **Hẹn giờ gửi tin**, và **Trợ lý AI (15 Provider)** (Gemini Web Cookie, Local AI CLI `agy`/`codex`/`claude`/`gemini`, MCP Server nội bộ, Cloudflare Workers AI, Cloud/Local HTTP).
+2. **Engine đồng bộ Realtime & Tích hợp OS**: đồng bộ thời gian thực qua **Pusher Protocol 7** + `get_update.php` (`update_info.room`), lưu cache cục bộ bằng `redb`, tích hợp native menu bar, system tray/Dock badge, thông báo hệ điều hành, tải file, tự động cập nhật và **Nền tảng Plugin mở rộng 2 lớp** ([`docs/PLUGIN_SDK.md`](docs/PLUGIN_SDK.md)).
 
 Đây là client riêng của THK, sử dụng dịch vụ Chatwork. App cần kết nối mạng và tài khoản Chatwork; dữ liệu trò chuyện được xử lý theo quyền truy cập của tài khoản đang đăng nhập.
 
-| Thành phần | Windows | macOS |
+| Thành phần | Windows x64 | macOS Universal (`arm64` + `x86_64`) |
 |---|---|---|
-| Host ứng dụng | Rust, `tao`, `wry` | Swift, AppKit |
-| Bộ máy hiển thị | Microsoft Edge WebView2 | WKWebView/WebKit |
-| Truy cập nhanh | System tray | Menu bar và Dock |
-| Thông báo | Windows Toast | UserNotifications |
-| Gói phát hành | Setup EXE, ZIP portable | DMG, ZIP, TAR.GZ Universal |
-| Tiện ích giao diện | JavaScript/CSS dùng chung | JavaScript/CSS dùng chung |
+| Core & Native UI | **100% Pure Rust (`Iced 0.14`)** | **100% Pure Rust (`Iced 0.14`)** |
+| Bộ máy dựng hình | **wgpu (DirectX 12)** / `--software` (`tiny-skia`) | **wgpu (Metal GPU)** / `--software` (`tiny-skia`) |
+| Đồng bộ & Lưu trữ | Pusher Protocol 7 + `reqwest` (`rustls`) + `redb` | Pusher Protocol 7 + `reqwest` (`rustls`) + `redb` |
+| Truy cập nhanh | System tray + Taskbar badge & flash | Menu bar (`muda`) + Dock badge & bounce |
+| Thông báo | Windows Toast (`AppUserModelId`) | macOS UserNotifications (`com.thk.chat`) |
+| Đăng nhập SSO / Mini App | Tiến trình phụ WebView2 tạm thời (`--auth-login` / `--mini-app`) | Tiến trình phụ WKWebView tạm thời (`--auth-login` / `--mini-app`) |
+| Mở rộng & Giao diện | 10 Theme WCAG 2.1 + Plugin Platform 2 lớp (`docs/PLUGIN_SDK.md`) | 10 Theme WCAG 2.1 + Plugin Platform 2 lớp (`docs/PLUGIN_SDK.md`) |
+| Gói phát hành | Setup EXE, ZIP portable | DMG, ZIP, TAR.GZ Universal (macOS 11+) |
 
 ## Cài đặt và bắt đầu
 
 ### Windows
 
-Yêu cầu Windows 10/11 và WebView2 Runtime.
+Yêu cầu Windows 10/11 (WebView2 Runtime chỉ cần khi mở hộp thoại đăng nhập SSO hoặc mini app).
 
 1. Mở [GitHub Releases](https://github.com/mrbinh008/chatwork-rust/releases/latest).
 2. Chọn một trong hai gói:
    - `THK-ChatSetup-v<version>.exe`: cài theo hướng dẫn. Thư mục mặc định là `%LOCALAPPDATA%\THK-Chat`.
    - `THK-Chat-v<version>-Windows-x64.zip`: giải nén toàn bộ vào thư mục có quyền ghi và chạy `THK-Chat.exe`.
 3. Với bản portable, giữ `WebView2Loader.dll` và thư mục `assets` cạnh file EXE.
-4. Đăng nhập Chatwork trong cửa sổ ứng dụng.
+4. Đăng nhập Chatwork trong cửa sổ ứng dụng. Có thể dùng cờ `--software` nếu muốn chạy chế độ tiết kiệm RAM (~41 MB) không dùng GPU.
 
 ### macOS
 
-Yêu cầu **macOS 12 trở lên**. Gói Universal hỗ trợ cả Apple Silicon và Intel.
+Yêu cầu **macOS 11 (Big Sur) trở lên**. Gói Universal hỗ trợ cả Apple Silicon (`arm64`) và Intel (`x86_64`) với cùng giao diện **Pure Rust + Iced 0.14 (Metal GPU)**.
 
 1. Tải DMG hoặc ZIP macOS Universal từ trang Releases.
 2. Đưa `THK-Chat.app` vào **Applications**, rồi mở app từ đó.
 3. Đăng nhập Chatwork và cho phép thông báo nếu muốn nhận thông báo desktop.
 
-Bản Mac hiện ký **ad-hoc**, chưa có Developer ID/notarization. macOS có thể yêu cầu xác nhận trong Privacy & Security. Việc chuyển từ host Rust Mac cũ sang Swift có thể cần đăng nhập lại.
+Bản Mac hiện ký **ad-hoc**, chưa có Developer ID/notarization. macOS có thể yêu cầu xác nhận trong Privacy & Security.
 
 ### Bắt đầu sử dụng
 
@@ -171,20 +173,40 @@ Updater kiểm tra phiên bản, kích thước, SHA-256 và cấu trúc gói; g
 
 ## Phím tắt
 
-Đây là các tổ hợp mặc định của Toolkit; có thể đổi trong **⚙ Cài đặt**.
+Bạn có thể mở nhanh bảng **Hướng dẫn phím tắt** ngay trong ứng dụng bằng `Ctrl+/` (`Cmd+/` trên macOS), phím `F1`, hoặc biểu tượng bàn phím trên thanh tiêu đề.
+
+### Phím tắt ứng dụng & điều hướng
+
+| Chức năng | Windows / Linux | macOS |
+|---|---|---|
+| Tìm kiếm toàn cục | `Ctrl+Shift+K` | `Cmd+Shift+K` |
+| Hướng dẫn phím tắt | `Ctrl+/` hoặc `F1` | `Cmd+/` hoặc `F1` |
+| Mở Cài đặt THK-Chat | `Ctrl+,` | `Cmd+,` |
+| Làm mới dữ liệu | `Ctrl+R` | `Cmd+R` |
+| Mở rộng / thu gọn ô soạn tin | `Ctrl+Shift+E` | `Cmd+Shift+E` |
+| Phóng to / Thu nhỏ / Zoom mặc định | `Ctrl++` (`Ctrl+=`) / `Ctrl+-` / `Ctrl+0` | `Cmd++` (`Cmd+=`) / `Cmd+-` / `Cmd+0` |
+| Quay lại / Tiến tới phòng vừa xem | `Alt+←` / `Alt+→` | `Option+←` / `Option+→` |
+| Gửi tin nhắn / Xuống dòng | `Enter` / `Shift+Enter` *(hoặc `Ctrl+Enter` / `Enter` khi tắt Gửi bằng Enter)* | `Enter` / `Shift+Enter` *(hoặc `Cmd+Enter` / `Enter`)* |
+| Gợi ý `@mention` | Gõ `@` → `↑`/`↓` → `Enter`/`Tab` (`Esc` đóng) | Gõ `@` → `↑`/`↓` → `Enter`/`Tab` (`Esc` đóng) |
+| Đóng hộp thoại / hủy chọn / thu gọn ô chat | `Esc` | `Esc` |
+
+### Phím tắt THK Toolkit (tùy chỉnh được)
+
+Đây là các tổ hợp mặc định của Toolkit; có thể đổi trong **⚙ Cài đặt → Phím tắt**.
 
 | Chức năng | Mặc định |
 |---|---|
-| Info | `Ctrl+I` |
-| Info có tiêu đề | `Ctrl+Shift+I` |
-| Code | `Ctrl+K` |
-| Đường kẻ | `Ctrl+H` |
-| Nghỉ phép / báo bận | `Ctrl+Shift+L` |
-| Xem trước | `Ctrl+Shift+P` |
+| Info (`[info]`) | `Ctrl+I` |
+| Info có tiêu đề (`[info][title]`) | `Ctrl+Shift+I` |
+| Code (`[code]`) | `Ctrl+K` |
+| Đường kẻ (`[hr]`) | `Ctrl+H` |
+| Nghỉ phép / báo bận (Quick Leave) | `Ctrl+Shift+L` |
+| Xem trước tin nhắn | `Ctrl+Shift+P` |
 | Mẫu Pull Request | `Ctrl+Shift+R` |
 | Quản lý file | `Ctrl+Shift+F` |
+| Dịch toàn bộ trang | `Ctrl+Shift+T` |
 
-Toolkit nhận tổ hợp tương ứng bằng **Command** trên macOS. Một số phím có thể trùng lệnh của hệ điều hành hoặc menu ứng dụng, chẳng hạn `Cmd+H` để ẩn app. Khi gặp xung đột, dùng icon hoặc gán tổ hợp khác trong Cài đặt.
+Toolkit nhận tổ hợp tương ứng bằng **Command (`Cmd`)** trên macOS. Một số phím có thể trùng lệnh của hệ điều hành hoặc menu ứng dụng, chẳng hạn `Cmd+H` để ẩn app. Khi gặp xung đột, dùng icon hoặc gán tổ hợp khác trong Cài đặt.
 
 ## App hoạt động như thế nào
 

@@ -7,14 +7,18 @@ APP_NAME="THK-Chat"
 VERSION="$(awk -F '"' '/^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
 [[ "$VERSION" =~ ^[0-9A-Za-z.+-]+$ ]] || { echo 'Invalid package version' >&2; exit 1; }
 MODE=--universal
-BACKEND="${THK_MAC_BACKEND:-swift}"
+# Default to the unified Pure Rust + Iced 0.14 Universal macOS build.
+# Set THK_MAC_BACKEND=swift to opt into the legacy Swift/WKWebView fallback build.
+BACKEND="${THK_MAC_BACKEND:-rust}"
 case "$BACKEND" in
+  rust)
+    command -v cargo >/dev/null
+    command -v rustc >/dev/null;;
   swift)
-    [[ "$(uname -s)" == Darwin ]] || { echo 'Swift/AppKit builds require macOS and Xcode Command Line Tools. For the legacy Rust cross-build set THK_MAC_BACKEND=rust.' >&2; exit 1; }
+    [[ "$(uname -s)" == Darwin ]] || { echo 'Legacy Swift/AppKit builds require macOS and Xcode Command Line Tools. Default THK_MAC_BACKEND=rust builds the unified Rust Native UI.' >&2; exit 1; }
     command -v xcrun >/dev/null
     SDK="$(xcrun --sdk macosx --show-sdk-path)";;
-  rust) command -v cargo >/dev/null;;
-  *) echo 'THK_MAC_BACKEND must be swift or rust' >&2; exit 1;;
+  *) echo 'THK_MAC_BACKEND must be rust or swift' >&2; exit 1;;
 esac
 if [[ $# -gt 0 ]]; then MODE="$1"; fi
 case "$MODE" in
@@ -26,9 +30,15 @@ case "$MODE" in
 esac
 BINARY_PATHS=()
 if [[ "$BACKEND" == rust ]]; then
-  export LD_LIBRARY_PATH="/osxcross/lib:${LD_LIBRARY_PATH:-}"
+  if [[ -d /osxcross/lib ]]; then
+    export LD_LIBRARY_PATH="/osxcross/lib:${LD_LIBRARY_PATH:-}"
+  fi
   rustc --version
   cargo --version
+  if [[ "$(uname -s)" == Darwin && "${THK_SKIP_TESTS:-0}" != "1" ]]; then
+    printf 'Running Rust unit & integration tests...\n'
+    cargo test --locked --color never
+  fi
 else
   xcrun swiftc --version
   bash mac/test-native.sh
@@ -38,15 +48,17 @@ for target in "${TARGETS[@]}"; do
     if [[ "$target" == aarch64-apple-darwin ]]; then arch=arm64; else arch=x86_64; fi
     binary="target/swift/$target/chatwork"
     mkdir -p "$(dirname "$binary")"
-    printf 'Building %s in Swift for %s (minimum macOS 12.0)\n' "$APP_NAME" "$arch"
+    printf 'Building %s in Swift (legacy) for %s (minimum macOS 12.0)\n' "$APP_NAME" "$arch"
     xcrun swiftc -swift-version 5 -O -whole-module-optimization -sdk "$SDK" \
       -target "$arch-apple-macosx12.0" -framework AppKit -framework WebKit -framework UserNotifications \
       -Xlinker -rpath -Xlinker '@executable_path/../Frameworks' \
       mac/Native/Policy.swift mac/Native/Updater.swift mac/Native/main.swift -o "$binary"
   else
-    rustup target list --installed | grep -Fxq "$target" || rustup target add "$target"
-    if [[ "$target" == aarch64-apple-darwin ]]; then minimum=11.0; else minimum=10.15; fi
-    printf 'Building %s for %s (minimum macOS %s)\n' "$APP_NAME" "$target" "$minimum"
+    if command -v rustup >/dev/null 2>&1; then
+      rustup target list --installed | grep -Fxq "$target" || rustup target add "$target"
+    fi
+    minimum=11.0
+    printf 'Building %s (Rust + Iced 0.14) for %s (minimum macOS %s)\n' "$APP_NAME" "$target" "$minimum"
     MACOSX_DEPLOYMENT_TARGET="$minimum" cargo build --release --locked --color never --target "$target"
     binary="target/$target/release/chatwork"
   fi
@@ -55,6 +67,7 @@ done
 DIST_DIR="$SCRIPT_DIR/dist"
 OUTPUT_DIR="$DIST_DIR/$APP_NAME-v$VERSION-macOS-$LABEL"
 APP_BUNDLE="$OUTPUT_DIR/$APP_NAME.app"
+rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 if [[ "$MODE" == --universal ]]; then
   LIPO=""
@@ -70,9 +83,16 @@ else
 fi
 chmod 755 "$APP_BUNDLE/Contents/MacOS/chatwork"
 cp assets/AppIcon.icns "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
-sed -E '/<key>CFBundle(ShortVersionString|Version)<\/key>/{n;s#<string>[^<]*</string>#<string>'"$VERSION"'</string>#;}' mac/Info.plist > "$APP_BUNDLE/Contents/Info.plist"
+MIN_MACOS="11.0"
+if [[ "$BACKEND" == swift ]]; then MIN_MACOS="12.0"; fi
+sed -E \
+  -e '/<key>CFBundle(ShortVersionString|Version)<\/key>/{n;s#<string>[^<]*</string>#<string>'"$VERSION"'</string>#;}' \
+  -e '/<key>LSMinimumSystemVersion<\/key>/{n;s#<string>[^<]*</string>#<string>'"$MIN_MACOS"'</string>#;}' \
+  mac/Info.plist > "$APP_BUNDLE/Contents/Info.plist"
+if [[ -x /usr/libexec/PlistBuddy ]]; then
+  /usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion $MIN_MACOS" "$APP_BUNDLE/Contents/Info.plist"
+fi
 if [[ "$BACKEND" == swift ]]; then
-  /usr/libexec/PlistBuddy -c 'Set :LSMinimumSystemVersion 12.0' "$APP_BUNDLE/Contents/Info.plist"
   cp src/ui.css src/injected.js src/toolkit.js src/room-folders.js src/downloads.js src/files.js src/file-preview.js src/update-ui.js \
     assets/branding/icon.svg assets/branding/icon-original.svg assets/branding/icon-signature.svg assets/branding/icon-dog.svg \
     assets/thk.png assets/thk_signature.png assets/thk_dog.png \
@@ -81,6 +101,14 @@ if [[ "$BACKEND" == swift ]]; then
   mkdir -p "$APP_BUNDLE/Contents/Frameworks"
   xcrun swift-stdlib-tool --copy --scan-executable "$APP_BUNDLE/Contents/MacOS/chatwork" \
     --destination "$APP_BUNDLE/Contents/Frameworks" --platform macosx
+else
+  # Unified Rust + Iced 0.14 bundle resources (brand SVGs, variant PNGs for notifications/Dock, OTA updater script)
+  cp assets/branding/icon.svg assets/branding/icon-original.svg assets/branding/icon-signature.svg assets/branding/icon-dog.svg \
+    assets/thk.png assets/thk_signature.png assets/thk_dog.png \
+    ota/macos-update.sh "$APP_BUNDLE/Contents/Resources/"
+  mkdir -p "$APP_BUNDLE/Contents/Resources/assets"
+  cp -R assets/. "$APP_BUNDLE/Contents/Resources/assets/"
+  chmod 755 "$APP_BUNDLE/Contents/Resources/macos-update.sh"
 fi
 if command -v rcodesign >/dev/null 2>&1; then
   printf 'Signing %s with rcodesign (ad-hoc)...\n' "$APP_NAME.app"
@@ -103,6 +131,7 @@ if command -v hdiutil >/dev/null 2>&1; then
   cp -R "$APP_BUNDLE" "$STAGE/$APP_NAME.app"
   ln -s /Applications "$STAGE/Applications"
   hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE" -ov -format UDZO "$DIST_DIR/$APP_NAME-v$VERSION-macOS-$LABEL.dmg"
+  rm -rf "$STAGE"
 fi
 
 # Ensure standard aliases for convenience

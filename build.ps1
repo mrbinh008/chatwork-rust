@@ -1,4 +1,4 @@
-# Build, verify, and package THK Desktop for Windows.
+# Build, verify, and package THK-Chat Native Desktop (Rust + Iced) for Windows.
 param([switch]$SkipTests, [switch]$Online)
 $ErrorActionPreference = 'Stop'
 $ProjectDir = $PSScriptRoot
@@ -50,8 +50,9 @@ try {
     $binary = Join-Path $ReleaseDir 'chatwork.exe'
     if (-not (Test-Path -LiteralPath $binary)) { throw 'Release executable missing' }
 
-    # Cargo may store build-script intermediates separately from final artifacts.
-    # Copy the locked loader explicitly into the directory we actually package.
+    # WebView2Loader.dll is never loaded by the default Native Iced UI process,
+    # but is packaged alongside THK-Chat.exe for the ephemeral `--auth-login`,
+    # `--mini-app` (THK Quick Leave), and `--legacy-webview` subprocess modes.
     $loader = Join-Path $ReleaseDir 'WebView2Loader.dll'
     $lockText = Get-Content -LiteralPath (Join-Path $ProjectDir 'Cargo.lock') -Raw
     $loaderVersion = ([regex]::Match($lockText, '(?m)^name = "webview2-com-sys"\r?\nversion = "([^"]+)"')).Groups[1].Value
@@ -63,6 +64,10 @@ try {
     if (-not $sourceLoader) { throw "WebView2Loader.dll missing from locked dependency webview2-com-sys $loaderVersion ($loaderArch)" }
     Copy-Item -LiteralPath $sourceLoader.FullName -Destination $loader -Force
     if ((Get-FileHash -LiteralPath $loader).Hash -ne (Get-FileHash -LiteralPath $sourceLoader.FullName).Hash) { throw 'Packaged WebView2 loader differs from locked dependency' }
+
+    if (Test-Path -LiteralPath $PackageDir) {
+        Remove-Item -LiteralPath $PackageDir -Recurse -Force
+    }
     New-Item -ItemType Directory -Force -Path $PackageDir | Out-Null
     Copy-Item -LiteralPath $binary -Destination (Join-Path $PackageDir 'THK-Chat.exe') -Force
     Copy-Item -LiteralPath $loader -Destination $PackageDir -Force
@@ -85,7 +90,7 @@ try {
     $versionedSetup = Join-Path $ProjectDir "dist\THK-ChatSetup-v$AppVersion.exe"
     if (Test-Path -LiteralPath $versionedSetup) { $hashFiles += $versionedSetup }
     $hashFiles | ForEach-Object { $hash = Get-FileHash -LiteralPath $_ -Algorithm SHA256; "$($hash.Hash.ToLower())  $([IO.Path]::GetFileName($_))" } | Set-Content -LiteralPath (Join-Path $ProjectDir "dist\THK-Chat-v$AppVersion-Windows-SHA256.txt") -Encoding ASCII
-    Write-Host "Built THK-Chat $AppVersion"
+    Write-Host "Built THK-Chat $AppVersion (Native Rust + Iced)"
     Write-Host "Application: $PackageDir\THK-Chat.exe"
     Write-Host "Portable ZIP: $portable"
 } finally { Pop-Location }

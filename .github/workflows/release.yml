@@ -35,22 +35,27 @@ jobs:
           if-no-files-found: error
   macos:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
-      THK_MAC_BACKEND: swift
+      THK_MAC_BACKEND: rust
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Build and test native Swift macOS
+      - name: Verify release tag
         run: |
           version=$(awk -F '"' '/^version[[:space:]]*=/{print $2; exit}' Cargo.toml)
           if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then echo 'Git tag and Cargo version must match'; exit 1; fi
-          for check in toolkit room-directory native-folders folder-layout description-toolbar formatting-editors mention ui-render files downloads file-preview branding request-navigation; do
-            node "examples/$check-regression.cjs"
-          done
-          bash build-mac.sh --universal
+      - name: Run Rust tests
+        run: cargo test --locked --color never
+      - name: Build Universal macOS app (Rust Native UI)
+        run: |
+          version=$(awk -F '"' '/^version[[:space:]]*=/{print $2; exit}' Cargo.toml)
+          THK_SKIP_TESTS=1 bash build-mac.sh --universal
           node examples/mac-bundle-regression.cjs "dist/THK-Chat-v$version-macOS-Universal/THK-Chat.app"
       - uses: actions/upload-artifact@v4
         with:

@@ -1,4 +1,4 @@
-name: Build Swift macOS Universal App
+name: Build THK-Chat macOS Universal App (Rust Native UI)
 
 on:
   push:
@@ -13,28 +13,30 @@ permissions:
 jobs:
   build-macos:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
-      THK_MAC_BACKEND: swift
+      THK_MAC_BACKEND: rust
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node for web regression tests
+      - name: Setup Rust Universal Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Setup Node for bundle regression check
         uses: actions/setup-node@v4
         with:
           node-version: '22'
 
-      - name: Test Chatwork extensions
-        run: |
-          for check in toolkit room-directory native-folders folder-layout files downloads file-preview branding ui-render request-navigation formatting-editors description-toolbar mention; do
-            node "examples/$check-regression.cjs"
-          done
+      - name: Run Rust unit & integration tests
+        run: cargo test --locked --color never
 
-      - name: Test Swift and build Universal macOS app
+      - name: Build Universal macOS app bundle (Rust Native UI)
         run: |
-          bash build-mac.sh --universal
+          THK_SKIP_TESTS=1 bash build-mac.sh --universal
           version=$(awk -F '"' '/^version[[:space:]]*=/{print $2; exit}' Cargo.toml)
           node examples/mac-bundle-regression.cjs "dist/THK-Chat-v$version-macOS-Universal/THK-Chat.app"
 
@@ -52,5 +54,5 @@ jobs:
           path: |
             dist/THK-Chat-v*-macOS-*.zip
             dist/THK-Chat-v*-macOS-*.tar.gz
+            dist/THK-Chat-v*-macOS-SHA256.txt
           if-no-files-found: error
-

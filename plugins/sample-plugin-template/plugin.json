@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "id": "thk-sample-devkit",
+  "name": "THK Sample DevKit",
+  "version": "1.0.0",
+  "author": "THK Developer",
+  "description": "Khung plugin mẫu tích hợp Theme tùy chỉnh, Slash Commands, Composer Actions, Message Actions và Script Hook ngoài.",
+  "min_app_version": "2.26.22",
+  "enabled_by_default": true,
+  "permissions": [
+    "theme.override",
+    "composer.insert",
+    "clipboard.write",
+    "open.url",
+    "exec.command"
+  ],
+  "theme": {
+    "id": "devkit-emerald",
+    "name": "DevKit Emerald (Plugin)",
+    "description": "Bảng màu tối ngọc lục bảo đi kèm THK Sample DevKit.",
+    "base": "tokyo-night",
+    "colors": {
+      "header_bg": "#0B1220",
+      "sidebar_bg": "#0F172A",
+      "timeline_bg": "#111827",
+      "room_info_bg": "#0B1220",
+      "accent_primary": "#10B981",
+      "accent_hover": "#34D399",
+      "accent_soft": "#064E3B",
+      "text_primary": "#F1F5F9"
+    }
+  },
+  "composer_actions": [
+    {
+      "id": "daily-report",
+      "label": "Daily Report",
+      "slash_command": "/daily",
+      "description": "Chèn mẫu báo cáo cuối ngày tự động điền ngày & tên phòng",
+      "action": {
+        "type": "insert_template",
+        "template": "[info][title]Daily Report - {{date}} ({{room_name}})[/title]• Đã hoàn thành:\n• Kế hoạch tiếp theo:\n• Vướng mắc: Không[/info]"
+      }
+    },
+    {
+      "id": "meeting-notes",
+      "label": "Biên bản họp",
+      "slash_command": "/meeting",
+      "description": "Chèn mẫu biên bản cuộc họp kèm ngày giờ, tên phòng và người ghi chú",
+      "action": {
+        "type": "insert_template",
+        "template": "[info][title]Biên bản họp - {{date}} {{time}}[/title]Phòng: {{room_name}}\nNgười ghi chú: {{user_name}}\n[hr]1. Nội dung chính:\n2. Action items:\n[/info]"
+      }
+    },
+    {
+      "id": "format-upper-script",
+      "label": "Chạy Script mẫu (Transform)",
+      "slash_command": "/sample-script",
+      "description": "Gọi script PowerShell ngoài trong thư mục plugin để xử lý draft",
+      "action": {
+        "type": "run_command",
+        "program": "powershell.exe",
+        "args": [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          "scripts/transform.ps1"
+        ]
+      }
+    }
+  ],
+  "message_actions": [
+    {
+      "id": "pack-ticket",
+      "label": "Đóng gói Ticket [info]",
+      "description": "Chuyển tin nhắn thành khối [info] đưa vào khung soạn tin",
+      "action": {
+        "type": "insert_template",
+        "template": "[info][title]Ticket từ {{sender_name}} ({{room_name}})[/title]{{message_body}}\nLink: {{message_url}}[/info]"
+      }
+    },
+    {
+      "id": "copy-markdown",
+      "label": "Copy dạng Markdown",
+      "description": "Sao chép tin nhắn sang định dạng blockquote Markdown kèm nguồn",
+      "action": {
+        "type": "copy_template",
+        "template": "> **{{sender_name}}** ({{room_name}}):\n> {{message_body}}\n>\n> Source: {{message_url}}"
+      }
+    },
+    {
+      "id": "search-google",
+      "label": "Tra cứu Google",
+      "description": "Mở trình duyệt tìm kiếm Google theo nội dung tin nhắn",
+      "action": {
+        "type": "open_url",
+        "url": "https://www.google.com/search?q={{message_body_encoded}}"
+      }
+    }
+  ]
+}
