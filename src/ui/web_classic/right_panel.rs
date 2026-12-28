@@ -30,6 +30,7 @@ use crate::ui::icons;
 use crate::ui::message_card::{
     render_avatar, resolve_best_sender_name, resolved_lang, styled_tooltip,
 };
+use crate::ui::room_info::my_room_tasks_title;
 use crate::ui::state::{
     AiDraftTone, NativeAppState, PreviewTarget, RoomItem, RoomTaskFilter, SettingsTab,
     TaskGroupMember, TaskItem, TaskLimitType, TaskStatus, UiMessage,
@@ -1618,19 +1619,9 @@ fn render_tasks_section<'a>(
     let my_id = state.my_account_id();
     let now_ts = Local::now().timestamp();
     let counts = compute_task_counts(tasks);
-    let open_count = if tasks.is_empty() {
-        (room.task_num as usize).max(room.mytask_num as usize)
-    } else {
-        counts.open
-    };
     let panel_w = state.effective_right_panel_width();
 
-    // A. Bold `14px` `Tasks (N)` header
-    let header_title = match lang {
-        Language::Vi => format!("Nhiệm vụ ({open_count})"),
-        Language::Ja => format!("タスク ({open_count})"),
-        Language::En => format!("Tasks ({open_count})"),
-    };
+    let header_title = my_room_tasks_title(room, lang);
 
     let refresh_tip = match lang {
         Language::Vi => "Tải lại danh sách nhiệm vụ",

@@ -8,12 +8,16 @@ use iced::widget::{
 };
 use iced::{Alignment, ContentFit, Element, Font, Length, Never, Padding};
 
+use crate::api::ai_search::AnswerBlock;
 use crate::domain::bbcode;
 use crate::domain::i18n::Language;
 use crate::domain::mention::normalize_search;
 use crate::ui::icons;
 use crate::ui::modals::{format_timestamp, modal_card, resolve_language, resolve_strings};
-use crate::ui::state::{GlobalSearchModalState, NativeAppState, RoomType, SearchHit, UiMessage};
+use crate::ui::state::{
+    ChatworkAiSearch, ChatworkAiStatus, GlobalSearchModalState, NativeAppState, RoomType,
+    SearchHit, UiMessage,
+};
 use crate::ui::theme::{self, ChatworkPalette};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +37,9 @@ pub fn view<'a>(
     modal: &'a GlobalSearchModalState,
     palette: &ChatworkPalette,
 ) -> Element<'a, UiMessage> {
+    if let Some(ai) = &modal.chatwork_ai {
+        return view_chatwork_ai(state, ai, palette);
+    }
     let s = resolve_strings(state);
     let lang = resolve_language(state);
 
@@ -95,10 +102,14 @@ pub fn view<'a>(
     .align_y(Alignment::Center);
 
     // Scope filter pills (wrapping neatly) + room dropdown picker on the right
-    let all_rooms_btn = button(text(s.search_all_rooms).size(12).shaping(text::Shaping::Advanced))
-        .padding([5, 10])
-        .style(theme::filter_pill_button(modal.room_filter_id.is_none()))
-        .on_press(UiMessage::GlobalSearchRoomFilterChanged(None));
+    let all_rooms_btn = button(
+        text(s.search_all_rooms)
+            .size(12)
+            .shaping(text::Shaping::Advanced),
+    )
+    .padding([5, 10])
+    .style(theme::filter_pill_button(modal.room_filter_id.is_none()))
+    .on_press(UiMessage::GlobalSearchRoomFilterChanged(None));
 
     let mut scope_pills = row![all_rooms_btn].spacing(6).align_y(Alignment::Center);
 
@@ -110,12 +121,16 @@ pub fn view<'a>(
             truncate_label(&active.name, 22)
         );
         scope_pills = scope_pills.push(
-            button(text(current_label).size(12).shaping(text::Shaping::Advanced))
-                .padding([5, 10])
-                .style(theme::filter_pill_button(is_current))
-                .on_press(UiMessage::GlobalSearchRoomFilterChanged(Some(
-                    active.room_id,
-                ))),
+            button(
+                text(current_label)
+                    .size(12)
+                    .shaping(text::Shaping::Advanced),
+            )
+            .padding([5, 10])
+            .style(theme::filter_pill_button(is_current))
+            .on_press(UiMessage::GlobalSearchRoomFilterChanged(Some(
+                active.room_id,
+            ))),
         );
     }
 
@@ -177,7 +192,24 @@ pub fn view<'a>(
     .spacing(10)
     .align_y(Alignment::Center);
 
-    let mut body_col = column![search_bar, filter_row]
+    let ai_label = match lang {
+        Language::Vi => "Tìm bằng Chatwork AI",
+        Language::En => "Search with Chatwork AI",
+        Language::Ja => "Chatwork AI で検索",
+    };
+    let ai_search = button(
+        row![
+            icons::icon(icons::sparkles(), 14.0, palette.accent_primary),
+            text(ai_label).size(12).shaping(text::Shaping::Advanced),
+        ]
+        .spacing(6)
+        .align_y(Alignment::Center),
+    )
+    .padding([6, 9])
+    .style(theme::secondary_button)
+    .on_press(UiMessage::OpenChatworkAiSearch);
+
+    let mut body_col = column![search_bar, ai_search, filter_row]
         .spacing(10)
         .width(Length::Fill)
         .height(Length::Fill);
@@ -228,9 +260,7 @@ pub fn view<'a>(
             Language::Vi => {
                 "Nhập từ khóa và nhấn Enter để tìm tin nhắn trên các phòng chat.".to_string()
             }
-            Language::Ja => {
-                "キーワードを入力してEnterキーでメッセージを検索します。".to_string()
-            }
+            Language::Ja => "キーワードを入力してEnterキーでメッセージを検索します。".to_string(),
             Language::En => {
                 "Type keywords and press Enter to search messages across rooms.".to_string()
             }
@@ -275,9 +305,7 @@ pub fn view<'a>(
     } else if visible_hits.is_empty() {
         let empty_hint = if modal.query.trim().is_empty() {
             match lang {
-                Language::Vi => {
-                    "Gợi ý: Lọc theo phòng hiện tại hoặc chọn phòng cụ thể ở góc phải."
-                }
+                Language::Vi => "Gợi ý: Lọc theo phòng hiện tại hoặc chọn phòng cụ thể ở góc phải.",
                 Language::Ja => "ヒント: 右上のドロップダウンで特定のルームに絞り込めます。",
                 Language::En => {
                     "Tip: Narrow results by selecting the current room or any room on the right."
@@ -361,6 +389,229 @@ pub fn view<'a>(
         760.0,
         640.0,
     )
+}
+
+fn view_chatwork_ai<'a>(
+    state: &'a NativeAppState,
+    ai: &'a ChatworkAiSearch,
+    palette: &ChatworkPalette,
+) -> Element<'a, UiMessage> {
+    let lang = resolve_language(state);
+    let s = resolve_strings(state);
+    let (back, ask, placeholder, source_label) = match lang {
+        Language::Vi => (
+            "Tìm từ khóa",
+            "Hỏi AI",
+            "Nhập câu hỏi về tin nhắn Chatwork",
+            "Tin nhắn nguồn",
+        ),
+        Language::En => (
+            "Keyword search",
+            "Ask AI",
+            "Ask a question about Chatwork messages",
+            "Source messages",
+        ),
+        Language::Ja => (
+            "キーワード検索",
+            "AIに質問",
+            "Chatworkのメッセージについて質問する",
+            "根拠メッセージ",
+        ),
+    };
+    let header = row![
+        button(
+            row![
+                icons::icon(icons::chevron_left(), 14.0, palette.accent_primary),
+                text(back).size(12).shaping(text::Shaping::Advanced),
+            ]
+            .spacing(4)
+            .align_y(Alignment::Center)
+        )
+        .padding([6, 9])
+        .style(theme::secondary_button)
+        .on_press(UiMessage::CloseChatworkAiSearch),
+        icons::icon(icons::sparkles(), 16.0, palette.accent_primary),
+        text("Chatwork AI Search")
+            .size(16)
+            .font(theme::font_semibold()),
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+
+    let loading = matches!(ai.status, ChatworkAiStatus::Loading { .. });
+    let mut question = text_input(placeholder, &ai.question)
+        .id(state.global_search_input_id.clone())
+        .width(Length::Fill)
+        .padding([8, 12])
+        .size(14)
+        .style(theme::search_input);
+    if !loading {
+        question = question.on_input(UiMessage::ChatworkAiQuestionChanged);
+    }
+    let mut submit = button(text(ask).shaping(text::Shaping::Advanced))
+        .padding([8, 14])
+        .style(theme::primary_button);
+    if !loading && !ai.question.trim().is_empty() {
+        question = question.on_submit(UiMessage::SubmitChatworkAiSearch);
+        submit = submit.on_press(UiMessage::SubmitChatworkAiSearch);
+    }
+    let form = row![question, submit].spacing(8).align_y(Alignment::Center);
+    let content: Element<'_, UiMessage> = match &ai.status {
+        ChatworkAiStatus::Idle => space().height(Length::Fill).into(),
+        ChatworkAiStatus::Loading { .. } => container(
+            row![
+                icons::icon_rotated(
+                    icons::refresh(),
+                    16.0,
+                    palette.accent_primary,
+                    state.animation_spin_radians(),
+                ),
+                text(s.loading).size(13).shaping(text::Shaping::Advanced),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+        .center(Length::Fill)
+        .into(),
+        ChatworkAiStatus::Failed(error) => container(
+            text(error)
+                .size(13)
+                .color(palette.danger)
+                .wrapping(text::Wrapping::WordOrGlyph)
+                .shaping(text::Shaping::Advanced),
+        )
+        .width(Length::Fill)
+        .padding([8, 12])
+        .style(theme::danger_banner)
+        .into(),
+        ChatworkAiStatus::Ready(result) => {
+            let mut answer = column![ai_text(&result.query).size(16).font(theme::font_semibold()),]
+                .spacing(10)
+                .width(Length::Fill);
+            let mut has_blocks = false;
+            for block in result.content.iter().flatten() {
+                let (line, heading) = match block {
+                    AnswerBlock::Heading { level, text } => (text.clone(), Some(*level)),
+                    AnswerBlock::Paragraph { text } => (text.clone(), None),
+                    AnswerBlock::List { ordered, items } => {
+                        let lines = items
+                            .iter()
+                            .enumerate()
+                            .map(|(index, item)| {
+                                if *ordered {
+                                    format!("{}. {item}", index + 1)
+                                } else {
+                                    format!("• {item}")
+                                }
+                            })
+                            .collect::<Vec<_>>();
+                        (lines.join("\n"), None)
+                    }
+                    AnswerBlock::Table { header, rows } => {
+                        let lines = std::iter::once(header)
+                            .chain(rows)
+                            .map(|row| row.join("  |  "))
+                            .collect::<Vec<_>>();
+                        (lines.join("\n"), None)
+                    }
+                    AnswerBlock::Unsupported => continue,
+                };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                has_blocks = true;
+                let mut label = ai_text(line);
+                if let Some(level) = heading {
+                    label = label
+                        .size(if level == 1 { 16 } else { 14 })
+                        .font(theme::font_semibold());
+                }
+                answer = answer.push(label);
+            }
+            if !has_blocks {
+                answer = answer.push(ai_text(
+                    result
+                        .answer
+                        .as_deref()
+                        .filter(|value| !value.trim().is_empty())
+                        .unwrap_or(s.search_no_results),
+                ));
+            }
+            if !result.sources.is_empty() {
+                answer = answer
+                    .push(rule::horizontal(1).style(theme::subtle_rule))
+                    .push(ai_text(source_label).font(theme::font_semibold()));
+            }
+            for source in &result.sources {
+                let Ok(room_id) = source.room_id.parse::<u64>() else {
+                    continue;
+                };
+                let room_name = state
+                    .rooms
+                    .iter()
+                    .find(|room| room.room_id == room_id)
+                    .map(|room| room.name.as_str())
+                    .unwrap_or(source.room_id.as_str());
+                for message in &source.messages {
+                    let author = message
+                        .account_id
+                        .parse::<u64>()
+                        .ok()
+                        .map(|account_id| state.resolve_account_name(account_id));
+                    let title = match author {
+                        Some(author) => format!("{room_name} · {author}"),
+                        None => room_name.to_owned(),
+                    };
+                    answer = answer.push(
+                        button(
+                            column![
+                                ai_text(title)
+                                    .size(12)
+                                    .font(theme::font_semibold())
+                                    .color(palette.accent_primary),
+                                ai_text(&message.excerpt),
+                            ]
+                            .spacing(4)
+                            .width(Length::Fill),
+                        )
+                        .width(Length::Fill)
+                        .padding([8, 10])
+                        .style(theme::ghost_button)
+                        .on_press(UiMessage::JumpToMessage {
+                            room_id,
+                            message_id: message.message_id.clone(),
+                        }),
+                    );
+                }
+            }
+            scrollable(container(answer).width(Length::Fill).padding([6, 12]))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .direction(theme::thin_scrollbar())
+                .style(theme::thin_scrollable)
+                .into()
+        }
+    };
+    let body = column![form, content]
+        .spacing(12)
+        .width(Length::Fill)
+        .height(Length::Fill);
+    modal_card(
+        state,
+        palette,
+        header.into(),
+        body.into(),
+        None,
+        900.0,
+        700.0,
+    )
+}
+
+fn ai_text<'a>(value: impl iced::widget::text::IntoFragment<'a>) -> iced::widget::Text<'a> {
+    text(value)
+        .size(13)
+        .wrapping(text::Wrapping::WordOrGlyph)
+        .shaping(text::Shaping::Advanced)
 }
 
 fn render_search_hit<'a>(

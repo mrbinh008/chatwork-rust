@@ -9,6 +9,7 @@
 //! - Dispatcher (`view`) rendering every variant of `ActiveModal`
 //! - Built-in `ConfirmDeleteMessage` & `About` dialogs
 
+mod api_usage;
 pub mod contacts;
 pub mod files_manager;
 pub mod folder_editor;

@@ -1180,32 +1180,11 @@ fn emit_emoticons(segment: &str, out: &mut Vec<BbNode>) {
 
     while i < len {
         let rest = &segment[i..];
-        let mut matched: Option<&EmoticonDef> = None;
-
-        // Match Chatwork emoticon codes (parenthesized codes match anywhere; short punctuation codes must be bounded)
-        for def in CHATWORK_EMOTICONS {
-            if rest.starts_with(def.code) {
-                let is_paren = def.code.starts_with('(') && def.code.ends_with(')');
-                if is_paren {
-                    matched = Some(def);
-                    break;
-                }
-                let prev_ok = i == 0
-                    || segment[..i]
-                        .chars()
-                        .next_back()
-                        .is_some_and(|c| c.is_whitespace());
-                let after = &rest[def.code.len()..];
-                let next_ok = after.is_empty()
-                    || after.chars().next().is_some_and(|c| c.is_whitespace());
-                if prev_ok && next_ok {
-                    matched = Some(def);
-                    break;
-                }
-            }
-        }
-
-        if let Some(def) = matched {
+        // Chatwork also recognizes emoticons next to text and other emoticons.
+        if let Some(def) = CHATWORK_EMOTICONS
+            .iter()
+            .find(|def| rest.starts_with(def.code))
+        {
             if !buf.is_empty() {
                 out.push(BbNode::Text(std::mem::take(&mut buf)));
             }
@@ -1710,6 +1689,22 @@ mod tests {
             to_plain_text_resolved("[rp aid=77 to=10-20]Bob Tran\nThanks!", "en", resolver),
             "RE Bob Tran\nThanks!"
         );
+    }
+
+    #[test]
+    fn parses_chatwork_emoticons_without_spaces_and_preserves_literal_code() {
+        let nodes = parse_bbcode("Chào:):D(y)]:)bạn [code]:):D[/code]");
+        let icons: Vec<_> = nodes
+            .iter()
+            .filter_map(|node| match node {
+                BbNode::Emoticon { code, .. } => Some(code.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(icons, [":)", ":D", "(y)", "]:)"]);
+        assert!(nodes
+            .iter()
+            .any(|node| matches!(node, BbNode::Code { content } if content == ":):D")));
     }
 
     #[test]

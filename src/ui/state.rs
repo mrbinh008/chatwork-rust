@@ -459,6 +459,7 @@ pub struct ComposerState {
     /// When true, the composer expands to ~75% of the center workspace so long messages can be viewed & edited comfortably.
     pub expanded: bool,
     pub show_emoji_picker: bool,
+    pub emoji_picker_recents: Vec<String>,
     pub show_to_picker: bool,
     pub mention_query: Option<ActiveMentionQuery>,
     pub mention_candidates: Vec<MentionCandidate>,
@@ -477,6 +478,7 @@ impl Default for ComposerState {
             editor_height: 96.0,
             expanded: false,
             show_emoji_picker: false,
+            emoji_picker_recents: Vec::new(),
             show_to_picker: false,
             mention_query: None,
             mention_candidates: Vec::new(),
@@ -678,12 +680,30 @@ pub struct ToastItem {
 
 #[derive(Debug, Clone, Default)]
 pub struct GlobalSearchModalState {
+    pub chatwork_ai: Option<ChatworkAiSearch>,
     pub query: String,
     pub room_filter_id: Option<u64>,
     pub sender_filter_id: Option<u64>,
     pub loading: bool,
     pub results: Vec<SearchHit>,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatworkAiSearch {
+    pub question: String,
+    pub status: ChatworkAiStatus,
+}
+
+#[derive(Debug, Clone)]
+pub enum ChatworkAiStatus {
+    Idle,
+    Loading {
+        request_id: iced::widget::Id,
+        _task: iced::task::Handle,
+    },
+    Ready(crate::api::ai_search::Answer),
+    Failed(String),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1001,6 +1021,7 @@ pub enum SettingsTab {
     Folders,
     Ai,
     Plugins,
+    ApiUsage,
     Account,
 }
 
@@ -1013,6 +1034,7 @@ impl SettingsTab {
         Self::Folders,
         Self::Ai,
         Self::Plugins,
+        Self::ApiUsage,
         Self::Account,
     ];
 }
@@ -1184,6 +1206,7 @@ impl MyProfileFormState {
 #[derive(Debug, Clone)]
 pub struct SettingsModalState {
     pub active_tab: SettingsTab,
+    pub expanded_api_operation: Option<String>,
     pub toolbar_scope: ToolbarScope,
     /// Action ID currently listening for a key combination (e.g. `"info"`, `"translate"`)
     pub recording_shortcut: Option<String>,
@@ -1215,6 +1238,7 @@ impl Default for SettingsModalState {
     fn default() -> Self {
         Self {
             active_tab: SettingsTab::default(),
+            expanded_api_operation: None,
             toolbar_scope: ToolbarScope::default(),
             recording_shortcut: None,
             pr_project_input: String::new(),
@@ -1390,6 +1414,8 @@ pub struct NativeAppState {
     /// In-place read-only message text drag-selection state.
     pub text_select_message_id: Option<String>,
     pub text_select_room_id: Option<u64>,
+    pub ime_composing: bool,
+    pub(super) composer_room_generation: u64,
     pub text_select_content: text_editor::Content,
     pub text_select_editor_id: Id,
     pub text_select_snippet: String,
@@ -1497,6 +1523,8 @@ impl NativeAppState {
             timeline_scroll_id: Id::new("thk_timeline_scroll"),
             text_select_message_id: None,
             text_select_room_id: None,
+            ime_composing: false,
+            composer_room_generation: 0,
             text_select_content: text_editor::Content::new(),
             text_select_editor_id: Id::new("thk_msg_text_select"),
             text_select_snippet: String::new(),
@@ -1592,6 +1620,15 @@ impl NativeAppState {
     }
 
     /// Active room reference, if any.
+    pub(super) fn set_composer_room(&mut self, room_id: Option<u64>) {
+        if self.active_room_id != room_id {
+            self.active_room_id = room_id;
+            self.composer_room_generation += 1;
+            self.composer.pending_attachments.clear();
+            self.composer.sending = false;
+        }
+    }
+
     pub fn active_room(&self) -> Option<&RoomItem> {
         let rid = self.active_room_id?;
         self.rooms.iter().find(|r| r.room_id == rid)
@@ -2233,7 +2270,8 @@ pub enum UiMessage {
     },
     CreateTaskFromMessage {
         room_id: u64,
-        message_id: String,
+        account_id: u64,
+        send_time: i64,
         body: String,
     },
     OpenExternalUrl(String),
@@ -2251,6 +2289,8 @@ pub enum UiMessage {
 
     // --- Composer, Formatting Toolbar, Mentions & Attachments ---
     ComposerAction(text_editor::Action),
+    #[cfg(target_os = "macos")]
+    MacImeReplacement(super::macos_input::Replacement),
     ComposerSubmit,
     ComposerMessageSent {
         room_id: u64,
@@ -2375,6 +2415,10 @@ pub enum UiMessage {
     GlobalSearchQueryChanged(String),
     GlobalSearchRoomFilterChanged(Option<u64>),
     GlobalSearchSubmit,
+    OpenChatworkAiSearch,
+    CloseChatworkAiSearch,
+    ChatworkAiQuestionChanged(String),
+    SubmitChatworkAiSearch,
     GlobalSearchCompleted(Result<Vec<SearchHit>, String>),
 
     // --- Modal: THK File Manager & Previewer ---
@@ -2477,6 +2521,8 @@ pub enum UiMessage {
 
     // --- Modal: THK Settings ---
     SettingsTabChanged(SettingsTab),
+    SettingsApiOperationToggled(String),
+    CopyOpenApiSpec,
     SetThemeMode(ThemeMode),
     SelectThemePreset(String),
     ImportThemePluginFile,

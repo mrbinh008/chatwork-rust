@@ -150,6 +150,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
 
     // Multiline `text_editor` permanently fixed at child index 7 of `center_col`
     let send_on_enter = state.config.send_on_enter;
+    let ime_composing = state.ime_composing;
     let is_editing = state.composer.editing_message.is_some();
     let mention_idx = state.composer.mention_selected_index;
     let height_spec = composer_editor_height_spec(
@@ -173,6 +174,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         .key_binding(move |key_press| {
             handle_composer_key_binding(
                 key_press,
+                ime_composing,
                 send_on_enter,
                 mention_open,
                 has_mention_candidates,
@@ -181,6 +183,13 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
                 expanded,
             )
         });
+
+    #[cfg(target_os = "macos")]
+    let editor = crate::ui::macos_input::editor(
+        editor,
+        &state.composer.content,
+        crate::ui::macos_input::Editor::Composer(room.room_id),
+    );
 
     let editor_slot: Element<'a, UiMessage> = if expanded {
         container(editor)

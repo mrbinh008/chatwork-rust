@@ -5,11 +5,13 @@
 //! session expiration detection, and retry-once recovery on stale tokens.
 
 pub mod ai;
+pub mod ai_search;
 pub mod categories;
 pub mod files;
 pub mod gateway;
 pub mod mcp_server;
 pub mod models;
+pub(crate) mod openapi;
 pub mod profile;
 pub mod rooms;
 pub mod search;

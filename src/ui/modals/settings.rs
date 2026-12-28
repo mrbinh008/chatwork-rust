@@ -136,6 +136,13 @@ pub fn view<'a>(
             &p,
         ),
         nav_tab_btn(
+            icons::code(),
+            "API",
+            modal.active_tab == SettingsTab::ApiUsage,
+            SettingsTab::ApiUsage,
+            &p,
+        ),
+        nav_tab_btn(
             icons::user(),
             s.settings_account,
             modal.active_tab == SettingsTab::Account,
@@ -147,9 +154,14 @@ pub fn view<'a>(
     .width(Length::Fixed(nav_w))
     .padding([12, 10]);
 
-    let nav_pane = container(nav_items)
-        .height(Length::Fill)
-        .style(theme::sidebar_panel);
+    let nav_pane = container(
+        scrollable(nav_items)
+            .width(Length::Fixed(nav_w))
+            .height(Length::Fill)
+            .direction(theme::thin_scrollbar())
+            .style(theme::thin_scrollable),
+    )
+    .style(theme::sidebar_panel);
 
     // Active tab content
     let pane_content: Element<'a, UiMessage> = match modal.active_tab {
@@ -160,6 +172,7 @@ pub fn view<'a>(
         SettingsTab::Folders => folders_section(state, modal, &p, s, lang),
         SettingsTab::Ai => view_ai_tab(state, modal, &p, s, lang, content_w),
         SettingsTab::Plugins => plugins_section(state, modal, &p, s, lang),
+        SettingsTab::ApiUsage => super::api_usage::view(state, modal, &p, lang),
         SettingsTab::Account => account_and_updates_section(state, modal, &p, s, lang),
     };
 
@@ -762,7 +775,7 @@ fn appearance_section<'a>(
         ),
         (
             "cascadia-mono",
-            font_cascadia_mono_label(lang),
+            "Cascadia Mono",
             font_cascadia_mono_desc(lang),
         ),
         (
@@ -6808,18 +6821,10 @@ fn font_chatwork_web_desc(lang: Language) -> &'static str {
     #[cfg(not(target_os = "macos"))]
     {
         match lang {
-            Language::Vi => "Segoe UI · Giống bản Web",
-            Language::Ja => "Segoe UI · Web版と同じ",
-            Language::En => "Segoe UI · Web original",
+            Language::Vi => "Segoe UI (Mặc định)",
+            Language::Ja => "Segoe UI（既定）",
+            Language::En => "Segoe UI (Default)",
         }
-    }
-}
-
-fn font_cascadia_mono_label(lang: Language) -> &'static str {
-    match lang {
-        Language::Vi => "Cascadia Mono (Mặc định)",
-        Language::Ja => "Cascadia Mono（既定）",
-        Language::En => "Cascadia Mono (Default)",
     }
 }
 

@@ -31,6 +31,7 @@ use iced::{Background, Color, Element, Length, Padding, Shadow, Theme, Vector};
 
 use crate::domain::bbcode::{parse_bbcode, to_plain_text, BbNode};
 use crate::domain::i18n::{format_translated_count, strings, Language};
+use crate::ui::message_selection::MessageSelection;
 use crate::ui::icons;
 use crate::ui::message_card::{
     collect_code_nodes, collect_download_file_ids, flatten_parsed_nodes_plain,
@@ -851,7 +852,12 @@ fn render_web_message_row<'a>(
                 .shaping(text::Shaping::Advanced),
         );
     } else if is_text_selecting {
-        content_col = content_col.push(render_text_select_panel(state, p, lang));
+        content_col = content_col.push(MessageSelection::wrap(
+            render_text_select_panel(state, p, lang),
+            msg.room_id,
+            &msg.message_id,
+            None,
+        ));
     } else {
         let hide_original = state.full_page_translate.active
             && state.full_page_translate.hide_original
@@ -871,26 +877,21 @@ fn render_web_message_row<'a>(
         };
 
         if let Some(el) = body_el {
-            let selectable_plain =
-                flatten_parsed_nodes_plain(state, &parsed_nodes, msg.room_id, lang);
-            let select_text = if selectable_plain.trim().is_empty() {
-                msg.body.clone()
+            let code_nodes;
+            let selectable_nodes = if hide_original {
+                code_nodes = collect_code_nodes(&parsed_nodes);
+                code_nodes.as_slice()
             } else {
-                selectable_plain
+                &parsed_nodes
             };
-            content_col = content_col.push(
-                mouse_area(el)
-                    .on_double_click(UiMessage::StartMessageTextSelect {
-                        room_id: msg.room_id,
-                        message_id: msg.message_id.clone(),
-                        text: select_text.clone(),
-                    })
-                    .on_right_press(UiMessage::StartMessageTextSelect {
-                        room_id: msg.room_id,
-                        message_id: msg.message_id.clone(),
-                        text: select_text,
-                    }),
-            );
+            let plain = flatten_parsed_nodes_plain(state, selectable_nodes, msg.room_id, lang);
+            let selectable_text = (!plain.is_empty()).then_some(plain);
+            content_col = content_col.push(MessageSelection::wrap(
+                el,
+                msg.room_id,
+                &msg.message_id,
+                selectable_text,
+            ));
         }
 
         // Structured file_attachments not already rendered via [download:id]/[preview]
@@ -1001,7 +1002,7 @@ fn render_web_message_row<'a>(
     let show_hover_bar =
         !msg.is_deleted && !is_text_selecting && (is_hovered || is_reaction_picker_open);
 
-    let inner: Element<'a, UiMessage> = if show_hover_bar {
+    let positioned_bar: Element<'a, UiMessage> = if show_hover_bar {
         let floating_bar = render_web_hover_action_bar(
             state,
             p,
@@ -1025,10 +1026,11 @@ fn render_web_message_row<'a>(
                 left: 0.0,
             });
 
-        stack![row_with_accent, positioned_bar].into()
+        positioned_bar.into()
     } else {
-        row_with_accent
+        space().into()
     };
+    let inner = stack![row_with_accent, positioned_bar];
 
     let enter_msg = if msg.is_deleted {
         UiMessage::MessageHovered(None)
@@ -1228,7 +1230,8 @@ fn render_web_hover_action_bar<'a>(
         None,
         UiMessage::CreateTaskFromMessage {
             room_id: msg.room_id,
-            message_id: msg.message_id.clone(),
+            account_id: msg.account_id,
+            send_time: msg.send_time,
             body: msg.body.clone(),
         },
     ));

@@ -12,8 +12,13 @@
 pub mod composer;
 pub mod header;
 pub mod icons;
+#[cfg(any(test, target_os = "macos"))]
+mod ime_range;
 pub mod login_view;
+#[cfg(target_os = "macos")]
+mod macos_input;
 pub mod message_card;
+mod message_selection;
 pub mod modals;
 pub mod room_info;
 pub mod sidebar;
@@ -138,8 +143,8 @@ enum AppMsg {
     AuthBundleCaptured(Result<SessionBundle, String>),
     InitLoadRaw(Result<Box<InitLoadData>, ApiError>),
     PeriodicUpdateTick,
-    FilesPickedForAttach(Vec<PathBuf>),
-    ClipboardImageSaved(Result<PendingAttachment, String>),
+    FilesPickedForAttach(u64, Vec<PathBuf>),
+    ClipboardImageSaved(u64, Result<PendingAttachment, String>),
     FolderImportFileRead(Result<String, String>),
     RoomMessagesRaw {
         room_id: u64,
@@ -240,6 +245,10 @@ enum AppMsg {
         result: Result<String, ApiError>,
     },
     GlobalSearchRaw(Result<Vec<SearchResult>, ApiError>),
+    ChatworkAiSearchCompleted {
+        request_id: iced::widget::Id,
+        result: Result<crate::api::ai_search::Answer, ApiError>,
+    },
     TasksGlobalRaw {
         tasks: Result<Vec<ApiTask>, ApiError>,
         bookmarks: Result<Vec<Bookmark>, ApiError>,
@@ -329,6 +338,7 @@ enum AppMsg {
     /// Composer send / edit / attachment upload completion (supports optimistic pending reconciliation).
     ComposerMessageSent {
         room_id: u64,
+        generation: u64,
         pending_id: Option<String>,
         original_text: String,
         result: Result<Option<ChatMessage>, String>,
@@ -745,6 +755,19 @@ impl NativeApp {
         let is_workspace =
             self.state.auth == AuthState::Authenticated || self.state.offline_preview_mode;
 
+        #[cfg(target_os = "macos")]
+        macos_input::allow_editor(if is_workspace {
+            match &self.state.active_modal {
+                ActiveModal::None => self.state.active_room()
+                    .filter(|room| !room.is_readonly())
+                    .map(|room| macos_input::Editor::Composer(room.room_id)),
+                ActiveModal::TaskEditor(_) => Some(macos_input::Editor::Task),
+                _ => None,
+            }
+        } else {
+            None
+        });
+
         let base: Element<'_, UiMessage> = if !is_workspace {
             login_view::view(&self.state)
         } else if theme::is_chatwork_web_ui_mode() {
@@ -1027,17 +1050,28 @@ impl NativeApp {
                 self.state.updater_status = self.updater.status.clone();
                 Task::none()
             }
-            AppMsg::FilesPickedForAttach(paths) => {
+            AppMsg::FilesPickedForAttach(generation, paths)
+                if generation == self.state.composer_room_generation =>
+            {
                 for path in paths {
                     self.push_pending_attachment(path);
                 }
                 Task::none()
             }
-            AppMsg::ClipboardImageSaved(Ok(att)) => {
+            AppMsg::ClipboardImageSaved(generation, Ok(att))
+                if generation == self.state.composer_room_generation
+                    && !self.state.composer.sending
+                    && self.state.active_room().is_some_and(|room| !room.is_readonly()) =>
+            {
                 self.state.composer.pending_attachments.push(att);
                 self.toast("Đã dán ảnh từ clipboard vào danh sách đính kèm.", ToastKind::Success)
             }
-            AppMsg::ClipboardImageSaved(Err(err)) => self.toast(err, ToastKind::Warning),
+            AppMsg::ClipboardImageSaved(generation, Err(err))
+                if generation == self.state.composer_room_generation =>
+            {
+                self.toast(err, ToastKind::Warning)
+            }
+            AppMsg::FilesPickedForAttach(..) | AppMsg::ClipboardImageSaved(..) => Task::none(),
             AppMsg::FolderImportFileRead(Ok(json_text)) => {
                 self.handle_ui_message(UiMessage::SettingsImportFoldersJsonChanged(json_text))
             }
@@ -1551,7 +1585,7 @@ impl NativeApp {
                     self.state.tasks_by_room.remove(&room_id);
                     self.state.files_by_room.remove(&room_id);
                     if self.state.active_room_id == Some(room_id) {
-                        self.state.active_room_id = self.state.rooms.first().map(|r| r.room_id);
+                        self.state.set_composer_room(self.state.rooms.first().map(|r| r.room_id));
                         self.state.last_timeline_scroll_at = None;
                         self.state.last_timeline_scroll_y = None;
                     }
@@ -1631,6 +1665,20 @@ impl NativeApp {
                     Task::none()
                 }
             },
+            AppMsg::ChatworkAiSearchCompleted { request_id, result } => {
+                let ActiveModal::GlobalSearch(search) = &mut self.state.active_modal else {
+                    return Task::none();
+                };
+                if let Some(ai) = search.chatwork_ai.as_mut().filter(|ai| {
+                    matches!(&ai.status, state::ChatworkAiStatus::Loading { request_id: active, .. } if *active == request_id)
+                }) {
+                    ai.status = match result {
+                        Ok(answer) => state::ChatworkAiStatus::Ready(answer),
+                        Err(error) => state::ChatworkAiStatus::Failed(error.to_string()),
+                    };
+                }
+                Task::none()
+            }
             AppMsg::GlobalSearchRaw(result) => {
                 let mut missing_accounts: Vec<u64> = Vec::new();
                 let mut avatar_urls: Vec<String> = Vec::new();
@@ -2353,16 +2401,18 @@ impl NativeApp {
             }
             AppMsg::ComposerMessageSent {
                 room_id,
+                generation,
                 pending_id,
                 original_text,
                 result,
             } => {
-                if pending_id.is_none() {
+                let current_composer = generation == self.state.composer_room_generation;
+                if pending_id.is_none() && current_composer {
                     self.state.composer.sending = false;
                 }
                 match result {
                     Ok(maybe_msg) => {
-                        if pending_id.is_none() {
+                        if pending_id.is_none() && current_composer {
                             self.state.composer.content = text_editor::Content::new();
                             self.state.composer.editing_message = None;
                             self.state.composer.expanded = false;
@@ -2406,8 +2456,10 @@ impl NativeApp {
                                 self.state.unread_divider_message_id = None;
                             }
                             self.pending_unread_counts.remove(&room_id);
-                            self.state.timeline_scrolled_up = false;
-                            return snap_timeline_to_latest(&self.state.timeline_scroll_id);
+                            if current_composer {
+                                self.state.timeline_scrolled_up = false;
+                                return snap_timeline_to_latest(&self.state.timeline_scroll_id);
+                            }
                         }
                         Task::none()
                     }
@@ -3125,7 +3177,7 @@ impl NativeApp {
             SyncEvent::RoomRemoved { room_id } => {
                 self.state.rooms.retain(|r| r.room_id != room_id);
                 if self.state.active_room_id == Some(room_id) {
-                    self.state.active_room_id = self.state.rooms.first().map(|r| r.room_id);
+                    self.state.set_composer_room(self.state.rooms.first().map(|r| r.room_id));
                     self.state.last_timeline_scroll_at = None;
                     self.state.last_timeline_scroll_y = None;
                 }
@@ -3266,7 +3318,12 @@ impl NativeApp {
                     self.sync_os_badges();
                 }
                 // Capture native Win32 HWND via `window::run` so menu bar, taskbar badges, and Save As owner attach cleanly.
-                window::run(id, |handle| extract_hwnd(handle)).map(AppMsg::WindowHwndCaptured)
+                window::run(id, |handle| {
+                    #[cfg(target_os = "macos")]
+                    macos_input::install(handle);
+                    extract_hwnd(handle)
+                })
+                .map(AppMsg::WindowHwndCaptured)
             }
             UiMessage::WindowEvent(id, event) => self.handle_window_event(id, event),
             UiMessage::SystemThemeChanged(mode) => {
@@ -3375,7 +3432,7 @@ impl NativeApp {
                 self.state.unread_divider_message_id = None;
                 self.state.last_timeline_scroll_at = None;
                 self.state.last_timeline_scroll_y = None;
-                self.state.active_room_id = None;
+                self.state.set_composer_room(None);
                 self.state.total_unread_count = 0;
                 self.state.total_mention_count = 0;
                 self.state.total_my_tasks_count = 0;
@@ -4626,13 +4683,28 @@ impl NativeApp {
                     },
                 )
             }
-            UiMessage::CreateTaskFromMessage { room_id, body, .. } => {
-                let plain = bbcode::to_plain_text(&body);
+            UiMessage::CreateTaskFromMessage {
+                room_id,
+                account_id,
+                send_time,
+                body,
+            } => {
+                let quoted = formatting::format_task_quote(account_id, send_time, &body);
                 let my_id = self.state.my_account_id();
-                self.state.active_modal = ActiveModal::TaskEditor(
-                    TaskEditorModalState::new_for_room(room_id, &plain, (my_id > 0).then_some(my_id)),
+                let mut editor = TaskEditorModalState::new_for_room(
+                    room_id,
+                    &quoted,
+                    (my_id > 0).then_some(my_id),
                 );
-                self.ensure_room_members_loaded(room_id)
+                editor.body.move_to(text_editor::Cursor {
+                    position: byte_offset_to_position(&quoted, quoted.len()),
+                    selection: None,
+                });
+                self.state.active_modal = ActiveModal::TaskEditor(editor);
+                Task::batch([
+                    self.ensure_room_members_loaded(room_id),
+                    operation::focus(task_editor_body_id()),
+                ])
             }
             UiMessage::OpenExternalUrl(url) => {
                 let lower = url.trim().to_ascii_lowercase();
@@ -4752,9 +4824,26 @@ impl NativeApp {
             }
 
             // --- Composer, Formatting Toolbar, Mentions & Attachments ---
+            #[cfg(target_os = "macos")]
+            UiMessage::MacImeReplacement(replacement) => {
+                let result = match &mut self.state.active_modal {
+                    ActiveModal::TaskEditor(task) => replacement
+                        .prepare(macos_input::Editor::Task, &mut task.body)
+                        .map(UiMessage::TaskEditorBodyAction),
+                    ActiveModal::None => self.state.active_room_id.and_then(|room_id| {
+                        replacement
+                            .prepare(
+                                macos_input::Editor::Composer(room_id),
+                                &mut self.state.composer.content,
+                            )
+                            .map(UiMessage::ComposerAction)
+                    }),
+                    _ => None,
+                };
+                result.map_or_else(Task::none, |action| self.handle_ui_message(action))
+            }
             UiMessage::ComposerAction(action) => {
                 let is_edit = action.is_edit();
-                let was_mention_open = self.state.composer.mention_query.is_some();
                 self.state.composer.content.perform(action);
                 if is_edit {
                     let current_text = self.state.composer.content.text();
@@ -4800,9 +4889,6 @@ impl NativeApp {
                             }
                         }
                     }
-                }
-                if is_edit && (was_mention_open || is_mention_open) {
-                    tasks.push(operation::focus(self.state.composer.editor_id.clone()));
                 }
                 if tasks.is_empty() {
                     Task::none()
@@ -4889,6 +4975,8 @@ impl NativeApp {
             UiMessage::ToggleEmojiPicker => {
                 self.state.composer.show_emoji_picker = !self.state.composer.show_emoji_picker;
                 if self.state.composer.show_emoji_picker {
+                    self.state.composer.emoji_picker_recents =
+                        self.state.config.recent_emojis.clone();
                     self.state.composer.show_to_picker = false;
                     self.state.composer_plugins_open = false;
                     return Task::batch([
@@ -4901,8 +4989,7 @@ impl NativeApp {
             UiMessage::InsertEmoticon(code) => {
                 self.state.config.push_recent_emoji(&code);
                 self.state.config.save();
-                self.state.composer.show_emoji_picker = false;
-                self.insert_into_composer(&format!("{code} "));
+                self.insert_into_composer(&code);
                 operation::focus(self.state.composer.editor_id.clone())
             }
             UiMessage::ToggleToPicker => {
@@ -4963,24 +5050,33 @@ impl NativeApp {
                 operation::focus(self.state.composer.editor_id.clone())
             }
             UiMessage::ApplyToolbarTool(tool) => self.apply_composer_toolbar_tool(tool),
-            UiMessage::PickFilesToAttach => Task::perform(
-                async move {
-                    tokio::task::spawn_blocking(|| {
-                        crate::save_dialog::pick_open_files("THK-Chat — Chọn file đính kèm", &[])
-                    })
-                    .await
-                    .unwrap_or_default()
-                },
-                AppMsg::FilesPickedForAttach,
-            ),
-            UiMessage::PasteClipboardImage => Task::perform(
-                async move {
-                    tokio::task::spawn_blocking(read_clipboard_image_to_temp)
+            UiMessage::PickFilesToAttach => {
+                let generation = self.state.composer_room_generation;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(|| {
+                            crate::save_dialog::pick_open_files("THK-Chat — Chọn file đính kèm", &[])
+                        })
                         .await
-                        .unwrap_or_else(|e| Err(format!("Clipboard task lỗi: {e}")))
-                },
-                AppMsg::ClipboardImageSaved,
-            ),
+                        .unwrap_or_default()
+                    },
+                    move |paths| AppMsg::FilesPickedForAttach(generation, paths),
+                )
+            }
+            UiMessage::PasteClipboardImage => {
+                if self.state.active_room().is_none_or(|room| room.is_readonly()) {
+                    return Task::none();
+                }
+                let generation = self.state.composer_room_generation;
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(read_clipboard_image_to_temp)
+                            .await
+                            .unwrap_or_else(|e| Err(format!("Clipboard task lỗi: {e}")))
+                    },
+                    move |result| AppMsg::ClipboardImageSaved(generation, result),
+                )
+            }
             UiMessage::FilesDropped(paths) => {
                 for path in paths {
                     self.push_pending_attachment(path);
@@ -6102,6 +6198,63 @@ impl NativeApp {
                     Task::none()
                 }
             }
+            UiMessage::OpenChatworkAiSearch => {
+                if let ActiveModal::GlobalSearch(search) = &mut self.state.active_modal {
+                    search.chatwork_ai.get_or_insert_with(|| state::ChatworkAiSearch {
+                        question: search.query.clone(),
+                        status: state::ChatworkAiStatus::Idle,
+                    });
+                }
+                operation::focus(self.state.global_search_input_id.clone())
+            }
+            UiMessage::CloseChatworkAiSearch => {
+                if let ActiveModal::GlobalSearch(search) = &mut self.state.active_modal {
+                    search.chatwork_ai = None;
+                }
+                operation::focus(self.state.global_search_input_id.clone())
+            }
+            UiMessage::ChatworkAiQuestionChanged(question) => {
+                let ActiveModal::GlobalSearch(search) = &mut self.state.active_modal else {
+                    return Task::none();
+                };
+                if let Some(ai) = search.chatwork_ai.as_mut().filter(|ai| {
+                    !matches!(ai.status, state::ChatworkAiStatus::Loading { .. })
+                }) {
+                    ai.question = question;
+                }
+                Task::none()
+            }
+            UiMessage::SubmitChatworkAiSearch => {
+                let ActiveModal::GlobalSearch(search) = &mut self.state.active_modal else {
+                    return Task::none();
+                };
+                let Some(ai) = &mut search.chatwork_ai else {
+                    return Task::none();
+                };
+                let question = ai.question.trim().to_owned();
+                if question.is_empty() || matches!(ai.status, state::ChatworkAiStatus::Loading { .. }) {
+                    return Task::none();
+                }
+                let Some(client) = self.client.clone() else {
+                    ai.status = state::ChatworkAiStatus::Failed("Chưa đăng nhập Chatwork.".into());
+                    return Task::none();
+                };
+                let request_id = iced::widget::Id::unique();
+                let completion_id = request_id.clone();
+                let (task, handle) = Task::perform(
+                    async move { client.search_with_chatwork_ai(&question).await },
+                    move |result| AppMsg::ChatworkAiSearchCompleted {
+                        request_id: completion_id.clone(),
+                        result,
+                    },
+                )
+                .abortable();
+                ai.status = state::ChatworkAiStatus::Loading {
+                    request_id,
+                    _task: handle.abort_on_drop(),
+                };
+                task
+            }
             UiMessage::GlobalSearchSubmit => {
                 let ActiveModal::GlobalSearch(ref mut gs) = self.state.active_modal else {
                     return Task::none();
@@ -6795,7 +6948,7 @@ impl NativeApp {
                 let ActiveModal::TaskEditor(ref mut te) = self.state.active_modal else {
                     return Task::none();
                 };
-                let body = te.body.text();
+                let body = formatting::task_body_to_chatwork(&te.body.text());
                 if body.trim().is_empty() {
                     te.error = Some("Vui lòng nhập nội dung Task.".into());
                     return Task::none();
@@ -7142,6 +7295,21 @@ impl NativeApp {
             UiMessage::RoomSettingsCompleted(_) => Task::none(),
 
             // --- Modal: THK Settings ---
+            UiMessage::SettingsApiOperationToggled(operation) => {
+                if let ActiveModal::Settings(ref mut settings) = self.state.active_modal {
+                    settings.expanded_api_operation =
+                        (settings.expanded_api_operation.as_deref() != Some(operation.as_str()))
+                            .then_some(operation);
+                }
+                Task::none()
+            }
+            UiMessage::CopyOpenApiSpec => {
+                let specification = crate::api::openapi::export(
+                    &self.state.host_url,
+                    self.state.mcp_server_bound_port.unwrap_or(self.state.config.mcp_server.port),
+                );
+                self.handle_ui_message(UiMessage::CopyPlainText(specification))
+            }
             UiMessage::SettingsTabChanged(tab) => {
                 let mut should_load_profile = false;
                 if let ActiveModal::Settings(ref mut s) = self.state.active_modal {
@@ -8747,6 +8915,7 @@ impl NativeApp {
             }
             Event::Window(window::Event::Unfocused) => {
                 self.state.window_focused = false;
+                self.state.ime_composing = false;
                 Task::none()
             }
             Event::Window(window::Event::FileDropped(path)) => {
@@ -8766,12 +8935,25 @@ impl NativeApp {
                     Task::none()
                 }
             }
+            Event::InputMethod(iced::advanced::input_method::Event::Preedit(text, _)) => {
+                self.state.ime_composing = !text.is_empty();
+                Task::none()
+            }
+            Event::InputMethod(
+                iced::advanced::input_method::Event::Closed
+                | iced::advanced::input_method::Event::Commit(_),
+            ) => {
+                self.state.ime_composing = false;
+                Task::none()
+            }
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
                 physical_key,
                 modifiers,
                 ..
-            }) => self.handle_keyboard_shortcut(key, physical_key, modifiers),
+            }) if !self.state.ime_composing => {
+                self.handle_keyboard_shortcut(key, physical_key, modifiers)
+            }
             _ => Task::none(),
         }
     }
@@ -9082,10 +9264,11 @@ impl NativeApp {
         self.state.rebuild_folder_tree();
         self.state.recompute_badge_counts();
         if self.state.active_room_id.is_none() {
-            self.state.active_room_id = snap
+            let room_id = snap
                 .last_room_id
                 .filter(|id| self.state.rooms.iter().any(|r| r.room_id == *id))
                 .or_else(|| self.state.rooms.first().map(|r| r.room_id));
+            self.state.set_composer_room(room_id);
         }
 
         let mut tasks = Vec::new();
@@ -9485,7 +9668,7 @@ impl NativeApp {
         self.state.web_category_dropdown_open = false;
         self.state.composer_plugins_open = false;
         self.state.message_plugin_menu_id = None;
-        self.state.active_room_id = Some(room_id);
+        self.state.set_composer_room(Some(room_id));
         self.sync_mcp_snapshot();
         self.record_recent_room(room_id);
         self.trim_inactive_room_caches();
@@ -9501,7 +9684,6 @@ impl NativeApp {
         self.state.room_info.description_expanded = false;
         self.state.room_info.tasks_loading = self.client.is_some();
         self.state.room_info.tasks_visible_limit = 20;
-        self.state.composer.sending = false;
         self.state.composer.editing_message = None;
         self.state.composer.expanded = false;
         self.state.composer.show_emoji_picker = false;
@@ -10196,6 +10378,7 @@ impl NativeApp {
             return Task::none();
         }
         let text_val = self.state.composer.content.text();
+        let generation = self.state.composer_room_generation;
         let attachments = self.state.composer.pending_attachments.clone();
         if text_val.trim().is_empty() && attachments.is_empty() {
             return Task::none();
@@ -10323,6 +10506,7 @@ impl NativeApp {
                 },
                 move |result| AppMsg::ComposerMessageSent {
                     room_id,
+                    generation,
                     pending_id: Some(pid_for_msg),
                     original_text,
                     result,
@@ -10421,6 +10605,7 @@ impl NativeApp {
             },
             move |result| AppMsg::ComposerMessageSent {
                 room_id,
+                generation,
                 pending_id: None,
                 original_text,
                 result,
@@ -10517,109 +10702,11 @@ impl NativeApp {
         let cursor_byte = position_to_byte_offset(&text_val, cursor);
 
         if let Some(query) = mention::detect_mention_trigger(&text_val, cursor_byte) {
-            let mut seen: HashSet<u64> = HashSet::new();
-            let mut members: Vec<(u64, String, String, String)> = Vec::new();
-            if let Some(rid) = self.state.active_room_id {
-                let lookup_cw_id = |aid: u64, direct: &str| -> String {
-                    if !direct.trim().is_empty() {
-                        return direct.trim().to_string();
-                    }
-                    if let Some(acc) = self.state.known_accounts.get(&aid) {
-                        if !acc.chatwork_id.trim().is_empty() {
-                            return acc.chatwork_id.trim().to_string();
-                        }
-                    }
-                    if let Some(c) = self.state.contacts.iter().find(|c| c.account_id == aid) {
-                        if !c.chatwork_id.trim().is_empty() {
-                            return c.chatwork_id.trim().to_string();
-                        }
-                    }
-                    String::new()
-                };
-                // 1. Primary hydrated `room_members`
-                for m in self.state.members_for_room(rid) {
-                    if m.account_id > 0 && seen.insert(m.account_id) {
-                        let name = if m.name.trim().is_empty() || m.name.starts_with("User #") {
-                            self.state.resolve_account_name(m.account_id)
-                        } else {
-                            m.name.clone()
-                        };
-                        let cw_id = lookup_cw_id(m.account_id, &m.chatwork_id);
-                        let avatar = if m.avatar_url.trim().is_empty() {
-                            self.state.resolve_account_avatar_url(m.account_id)
-                        } else {
-                            m.avatar_url.clone()
-                        };
-                        members.push((m.account_id, name, cw_id, avatar));
-                    }
-                }
-                // 2. Fallback: room `member_ids`, `member_roles` keys, AND `direct_partner_id` resolved via `known_accounts`
-                let mut is_direct_room = false;
-                if let Some(room) = self.state.rooms.iter().find(|r| r.room_id == rid) {
-                    is_direct_room = room.room_type == RoomType::Direct;
-                    for aid in room
-                        .direct_partner_id
-                        .into_iter()
-                        .chain(room.member_ids.iter().copied())
-                        .chain(room.member_roles.keys().copied())
-                    {
-                        if aid > 0 && seen.insert(aid) {
-                            members.push((
-                                aid,
-                                self.state.resolve_account_name(aid),
-                                lookup_cw_id(aid, ""),
-                                self.state.resolve_account_avatar_url(aid),
-                            ));
-                        }
-                    }
-                }
-                // 3. Fallback: recent message authors in the active room
-                if let Some(msgs) = self.state.messages_by_room.get(&rid) {
-                    for msg in msgs.iter().rev() {
-                        if msg.account_id > 0 && seen.insert(msg.account_id) {
-                            let name = if msg.sender_name.trim().is_empty()
-                                || msg.sender_name.starts_with("User #")
-                            {
-                                self.state.resolve_account_name(msg.account_id)
-                            } else {
-                                msg.sender_name.clone()
-                            };
-                            let avatar = if msg.sender_avatar_url.trim().is_empty() {
-                                self.state.resolve_account_avatar_url(msg.account_id)
-                            } else {
-                                msg.sender_avatar_url.clone()
-                            };
-                            members.push((
-                                msg.account_id,
-                                name,
-                                lookup_cw_id(msg.account_id, ""),
-                                avatar,
-                            ));
-                        }
-                    }
-                }
-                // 4. Fallback: in Direct Chats or rooms with < 2 resolved non-self members, also include
-                //    `state.contacts` (ranked after room members) so `@tên` always finds people cleanly.
-                let my_id = self.state.my_account_id();
-                let resolved_non_self = members
-                    .iter()
-                    .filter(|(aid, name, _, _)| {
-                        *aid != my_id && !name.trim().is_empty() && !name.starts_with("User #")
-                    })
-                    .count();
-                if is_direct_room || resolved_non_self < 2 {
-                    for c in &self.state.contacts {
-                        if c.account_id > 0 && seen.insert(c.account_id) {
-                            members.push((
-                                c.account_id,
-                                c.name.clone(),
-                                c.chatwork_id.clone(),
-                                c.avatar_url.clone(),
-                            ));
-                        }
-                    }
-                }
-            }
+            let members = self
+                .state
+                .active_room()
+                .map(|room| composer::room_mention_members(&self.state, room))
+                .unwrap_or_default();
             let candidates = mention::filter_mention_candidates_with_ids(
                 &members,
                 &query.query,
@@ -10639,6 +10726,11 @@ impl NativeApp {
     }
 
     fn push_pending_attachment(&mut self, path: PathBuf) {
+        if self.state.active_room().is_none_or(|room| room.is_readonly())
+            || self.state.composer.sending
+        {
+            return;
+        }
         let Ok(meta) = std::fs::metadata(&path) else {
             return;
         };
@@ -13966,6 +14058,10 @@ fn build_mcp_workspace_snapshot(
     }
 }
 
+fn task_editor_body_id() -> iced::widget::Id {
+    iced::widget::Id::new("task-editor-body")
+}
+
 fn filter_runtime_event(
     event: Event,
     _status: iced::event::Status,
@@ -13979,6 +14075,7 @@ fn filter_runtime_event(
             | window::Event::Unfocused
             | window::Event::FileDropped(_),
         )
+        | Event::InputMethod(_)
         | Event::Keyboard(keyboard::Event::KeyPressed { .. }) => {
             Some(AppMsg::Ui(UiMessage::WindowEvent(id, event)))
         }
@@ -15316,11 +15413,7 @@ fn apply_readonly_text_select_action(
 ) {
     if !action.is_edit() {
         content.perform(action);
-        *snippet = content
-            .selection()
-            .unwrap_or_default()
-            .trim()
-            .to_string();
+        *snippet = content.selection().unwrap_or_default();
     }
 }
 
@@ -15891,6 +15984,40 @@ mod tests {
         apply_readonly_text_select_action(&mut content, &mut snippet, text_editor::Action::SelectAll);
         assert_eq!(snippet, original);
         assert_eq!(content.text().trim(), original);
+    }
+
+    #[test]
+    fn switching_rooms_discards_files_and_invalidates_pending_picks() {
+        let mut state = NativeAppState::new(AppConfig::default());
+        state.set_composer_room(Some(1));
+        state.composer.pending_attachments.push(PendingAttachment {
+            path: PathBuf::from("report.txt"),
+            filename: "report.txt".into(),
+            size_bytes: 10,
+            is_image: false,
+        });
+        let original = state.composer_room_generation;
+        state.set_composer_room(Some(1));
+        assert_eq!(state.composer_room_generation, original);
+        assert_eq!(state.composer.pending_attachments.len(), 1);
+
+        state.set_composer_room(Some(2));
+        assert!(state.composer.pending_attachments.is_empty());
+        state.set_composer_room(Some(1));
+        assert_ne!(state.composer_room_generation, original);
+        assert!(state.composer.pending_attachments.is_empty());
+    }
+
+    #[test]
+    fn task_quote_cursor_can_append_text_after_closing_tag() {
+        let quoted = formatting::format_task_quote(5, 42, "Nội dung gốc");
+        let mut body: text_editor::Content = text_editor::Content::with_text(&quoted);
+        body.move_to(text_editor::Cursor {
+            position: byte_offset_to_position(&quoted, quoted.len()),
+            selection: None,
+        });
+        body.perform(text_editor::Action::Edit(text_editor::Edit::Insert('ệ')));
+        assert_eq!(body.text(), quoted + "ệ");
     }
 
     #[test]

@@ -434,18 +434,33 @@ pub fn view_task_editor<'a>(
     .padding([12, 18]);
 
     // Task Body editor
+    let editor = text_editor(&modal.body)
+        .id(super::super::task_editor_body_id())
+        .font(theme::active_ui_font())
+        .key_binding(move |key_press| {
+            if state.ime_composing {
+                return None;
+            }
+            crate::ui::composer::editor_text_binding(key_press, UiMessage::TaskEditorBodyAction)
+        })
+        .placeholder(s.task_body_placeholder)
+        .on_action(UiMessage::TaskEditorBodyAction)
+        .height(Length::Fixed(96.0))
+        .padding(10)
+        .size(13)
+        .style(theme::composer_editor);
+    #[cfg(target_os = "macos")]
+    let editor = super::super::macos_input::editor(
+        editor,
+        &modal.body,
+        super::super::macos_input::Editor::Task,
+    );
     let body_section = column![
         text(task_content_label(lang))
             .size(12)
             .font(theme::font_semibold())
             .color(p.text_secondary),
-        text_editor(&modal.body)
-            .placeholder(s.task_body_placeholder)
-            .on_action(UiMessage::TaskEditorBodyAction)
-            .height(Length::Fixed(96.0))
-            .padding(10)
-            .size(13)
-            .style(theme::composer_editor),
+        editor,
     ]
     .spacing(6)
     .width(Length::Fill);

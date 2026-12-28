@@ -20,7 +20,7 @@ use iced::alignment;
 use iced::border::{self, Border};
 use iced::keyboard::{self, key};
 use iced::widget::{
-    button, column, container, image, mouse_area, opaque, rich_text, row, rule, scrollable, space,
+    button, column, container, image, mouse_area, opaque, rich_text, row, rule, space,
     span, stack, text, text_editor, tooltip,
 };
 use iced::{Background, Color, ContentFit, Element, Font, Length, Padding, Theme};
@@ -30,6 +30,7 @@ use crate::domain::bbcode::{
     lookup_dtext, parse_bbcode, reaction_emoji, to_plain_text, BbNode,
 };
 use crate::domain::i18n::{strings, Language, LanguageSetting};
+use super::message_selection::MessageSelection;
 use crate::ui::icons;
 use crate::ui::state::{
     ChatMessage, FileCategory, FileItem, InlineTranslation, NativeAppState, ReactionItem,
@@ -470,7 +471,12 @@ pub fn view<'a>(
                 .shaping(text::Shaping::Advanced),
         );
     } else if is_text_selecting {
-        content_col = content_col.push(render_text_select_panel(state, &p, lang));
+        content_col = content_col.push(MessageSelection::wrap(
+            render_text_select_panel(state, &p, lang),
+            msg.room_id,
+            &msg.message_id,
+            None,
+        ));
     } else {
         let hide_original = state.full_page_translate.active
             && state.full_page_translate.hide_original
@@ -491,26 +497,21 @@ pub fn view<'a>(
         };
 
         if let Some(el) = body_el {
-            let selectable_plain =
-                flatten_parsed_nodes_plain(state, &parsed_nodes, msg.room_id, lang);
-            let select_text = if selectable_plain.trim().is_empty() {
-                msg.body.clone()
+            let code_nodes;
+            let selectable_nodes = if hide_original {
+                code_nodes = collect_code_nodes(&parsed_nodes);
+                code_nodes.as_slice()
             } else {
-                selectable_plain
+                &parsed_nodes
             };
-            content_col = content_col.push(
-                mouse_area(el)
-                    .on_double_click(UiMessage::StartMessageTextSelect {
-                        room_id: msg.room_id,
-                        message_id: msg.message_id.clone(),
-                        text: select_text.clone(),
-                    })
-                    .on_right_press(UiMessage::StartMessageTextSelect {
-                        room_id: msg.room_id,
-                        message_id: msg.message_id.clone(),
-                        text: select_text,
-                    }),
-            );
+            let plain = flatten_parsed_nodes_plain(state, selectable_nodes, msg.room_id, lang);
+            let selectable_text = (!plain.is_empty()).then_some(plain);
+            content_col = content_col.push(MessageSelection::wrap(
+                el,
+                msg.room_id,
+                &msg.message_id,
+                selectable_text,
+            ));
         }
 
         // Render structured file_attachments that weren't already rendered via [download:id]/[preview]
@@ -636,7 +637,7 @@ pub fn view<'a>(
     // `opaque(floating_bar)` does NOT levitate the cursor away from `MouseArea` (zero flicker!).
     // `on_exit` is owned by the enclosing timeline list column so upward moves between adjacent
     // rows never clobber the newly entered row's hover state.
-    let inner: Element<'a, UiMessage> = if show_hover_bar {
+    let positioned_bar: Element<'a, UiMessage> = if show_hover_bar {
         let floating_bar = render_hover_action_toolbar(
             state,
             &p,
@@ -658,10 +659,11 @@ pub fn view<'a>(
                 left: 0.0,
             });
 
-        stack![base_row, positioned_bar].into()
+        positioned_bar.into()
     } else {
-        base_row.into()
+        space().into()
     };
+    let inner = stack![base_row, positioned_bar];
 
     let enter_msg = if msg.is_deleted {
         UiMessage::MessageHovered(None)
@@ -817,8 +819,7 @@ fn handle_readonly_select_key_binding(
     }
 }
 
-/// In-place read-only drag-select panel: Floating Selection Toolbar (`Copy`, `Dịch`,
-/// `Dịch tại chỗ`, `Chọn tất cả`, `×`) directly above the read-only `text_editor`.
+/// In-place read-only editor with actions below the message text.
 pub(crate) fn render_text_select_panel<'a>(
     state: &'a NativeAppState,
     p: &ChatworkPalette,
@@ -969,23 +970,21 @@ pub(crate) fn render_text_select_panel<'a>(
         .on_action(UiMessage::MessageTextSelectAction)
         .font(theme::active_ui_font())
         .size(14.0)
-        .padding([6, 8])
+        .padding(0)
+        .line_height(1.48)
         .height(Length::Shrink)
         .wrapping(text::Wrapping::WordOrGlyph)
-        .style(theme::composer_editor)
+        .style(|theme, status| {
+            let mut style = theme::composer_editor(theme, status);
+            style.background = Background::Color(Color::TRANSPARENT);
+            style.border = Border::default();
+            style
+        })
         .key_binding(handle_readonly_select_key_binding);
 
-    let editor_box = container(
-        scrollable(editor)
-            .width(Length::Fill)
-            .height(Length::Shrink)
-            .direction(theme::thin_scrollbar())
-            .style(theme::thin_scrollable),
-    )
-    .width(Length::Fill)
-    .max_height(320.0);
+    let editor_box = container(editor).width(Length::Fill);
 
-    column![toolbar, editor_box]
+    column![editor_box, toolbar]
         .spacing(5.0)
         .width(Length::Fill)
         .into()
@@ -1334,7 +1333,8 @@ fn render_hover_action_toolbar<'a>(
         .style(theme::hover_action_button)
         .on_press(UiMessage::CreateTaskFromMessage {
             room_id: msg.room_id,
-            message_id: msg.message_id.clone(),
+            account_id: msg.account_id,
+            send_time: msg.send_time,
             body: msg.body.clone(),
         });
     bar = bar.push(styled_tooltip(

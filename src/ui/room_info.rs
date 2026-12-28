@@ -2089,6 +2089,15 @@ fn resolve_account_org(state: &NativeAppState, room_id: u64, account_id: u64) ->
     String::new()
 }
 
+pub(crate) fn my_room_tasks_title(room: &RoomItem, lang: Language) -> String {
+    let count = room.mytask_num;
+    match lang {
+        Language::Vi => format!("Công việc của tôi ({count})"),
+        Language::Ja => format!("自分のタスク ({count})"),
+        Language::En => format!("My tasks ({count})"),
+    }
+}
+
 fn render_tasks_section<'a>(
     state: &'a NativeAppState,
     p: &ChatworkPalette,
@@ -2103,11 +2112,6 @@ fn render_tasks_section<'a>(
     let my_id = state.my_account_id();
     let now_ts = Local::now().timestamp();
     let counts = compute_room_task_counts(tasks, my_id, now_ts);
-    let header_open_count = if tasks.is_empty() {
-        (room.task_num as usize).max(room.mytask_num as usize)
-    } else {
-        counts.open
-    };
     let panel_w = state.effective_right_panel_width();
 
     let chevron = if is_open {
@@ -2117,11 +2121,7 @@ fn render_tasks_section<'a>(
     };
 
     // A. Section Header (`#_roomTaskHeader`): steel blue-gray 12px semibold in Web UI mode
-    let header_title = match lang {
-        Language::Vi => format!("Công việc ({header_open_count})"),
-        Language::Ja => format!("タスク ({header_open_count})"),
-        Language::En => format!("Tasks ({header_open_count})"),
-    };
+    let header_title = my_room_tasks_title(room, lang);
 
     let header_title_ink = if web_ui {
         rp.section_header_ink
@@ -4619,6 +4619,19 @@ mod tests {
             group_key: String::new(),
             group_assignments: Vec::new(),
         }
+    }
+
+    #[test]
+    fn sidebar_task_title_shows_personal_open_tasks_even_when_the_room_has_more() {
+        let mut room = RoomItem {
+            mytask_num: 2,
+            task_num: 7,
+            ..RoomItem::default()
+        };
+        assert_eq!(my_room_tasks_title(&room, Language::Vi), "Công việc của tôi (2)");
+
+        room.mytask_num = 0;
+        assert_eq!(my_room_tasks_title(&room, Language::Vi), "Công việc của tôi (0)");
     }
 
     #[test]

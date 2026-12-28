@@ -329,6 +329,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
     // popovers, toggling banners, or expanding/collapsing NEVER resets `text_editor` focus,
     // AND expanded mode fills 100% of the allocated height with ZERO dead bottom whitespace!
     let send_on_enter = state.config.send_on_enter;
+    let ime_composing = state.ime_composing;
     let is_editing = state.composer.editing_message.is_some();
     let mention_idx = state.composer.mention_selected_index;
     let height_spec = composer_editor_height_spec(
@@ -356,6 +357,7 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
         .key_binding(move |key_press| {
             handle_composer_key_binding(
                 key_press,
+                ime_composing,
                 send_on_enter,
                 mention_open,
                 has_mention_candidates,
@@ -364,6 +366,13 @@ pub fn view<'a>(state: &'a NativeAppState) -> Element<'a, UiMessage> {
                 expanded,
             )
         });
+
+    #[cfg(target_os = "macos")]
+    let editor = super::macos_input::editor(
+        editor,
+        &state.composer.content,
+        super::macos_input::Editor::Composer(room.room_id),
+    );
 
     let editor_box_slot: Element<'a, UiMessage> = if expanded {
         container(editor)
@@ -676,9 +685,51 @@ fn format_composer_stats(lang: Language, line_count: usize, char_count: usize) -
     }
 }
 
+/// Resolve mention targets from the room roster. Contacts supply profile
+/// details for known member IDs and never add targets to the room.
+pub(super) fn room_mention_members(
+    state: &NativeAppState,
+    room: &RoomItem,
+) -> Vec<(u64, String, String, String)> {
+    let members = state.members_for_room(room.room_id);
+    let mut seen = HashSet::from([0, state.my_account_id()]);
+    members
+        .iter()
+        .map(|member| (member.account_id, Some(member)))
+        .chain(
+            room.member_ids
+                .iter()
+                .copied()
+                .chain(room.member_roles.keys().copied())
+                .chain(room.direct_partner_id)
+                .map(|id| (id, None)),
+        )
+        .filter(|(id, _)| seen.insert(*id))
+        .map(|(id, member)| {
+            let chatwork_id = member.map(|m| m.chatwork_id.as_str())
+                .into_iter()
+                .chain(state.known_accounts.get(&id).map(|a| a.chatwork_id.as_str()))
+                .chain(state.contacts.iter().find(|c| c.account_id == id).map(|c| c.chatwork_id.as_str()))
+                .find(|value| !value.trim().is_empty())
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            let name = resolve_best_sender_name(state, id, member.map_or("", |m| &m.name));
+            let avatar = member
+                .map(|m| &m.avatar_url)
+                .filter(|url| !url.trim().is_empty())
+                .cloned()
+                .unwrap_or_else(|| state.resolve_account_avatar_url(id));
+            (id, name, chatwork_id, avatar)
+        })
+        .collect()
+}
+
 /// Custom keyboard bindings for the Chatwork composer `text_editor`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_composer_key_binding(
     key_press: text_editor::KeyPress,
+    ime_composing: bool,
     send_on_enter: bool,
     mention_open: bool,
     has_mention_candidates: bool,
@@ -686,7 +737,7 @@ pub(crate) fn handle_composer_key_binding(
     is_editing: bool,
     expanded: bool,
 ) -> Option<text_editor::Binding<UiMessage>> {
-    if !matches!(key_press.status, text_editor::Status::Focused { .. }) {
+    if ime_composing || !matches!(key_press.status, text_editor::Status::Focused { .. }) {
         return None;
     }
 
@@ -753,7 +804,24 @@ pub(crate) fn handle_composer_key_binding(
         }
     }
 
-    text_editor::Binding::from_key_press(key_press)
+    editor_text_binding(key_press, UiMessage::ComposerAction)
+}
+
+/// Preserve the complete text payload when the platform sends several characters in one key event.
+pub(crate) fn editor_text_binding(
+    key_press: text_editor::KeyPress,
+    on_action: fn(text_editor::Action) -> UiMessage,
+) -> Option<text_editor::Binding<UiMessage>> {
+    let binding = text_editor::Binding::from_key_press(key_press.clone())?;
+    if let (text_editor::Binding::Insert(_), Some(text)) = (&binding, key_press.text) {
+        if text.chars().filter(|c| !c.is_control()).nth(1).is_some() {
+            let text = text.chars().filter(|c| !c.is_control()).collect();
+            return Some(text_editor::Binding::Custom(on_action(text_editor::Action::Edit(
+                text_editor::Edit::Paste(std::sync::Arc::new(text)),
+            ))));
+        }
+    }
+    Some(binding)
 }
 
 /// Authentic Chatwork Web Maruni `1px` composer tray top divider (`#EBEFF4` Light / `#153458` Dark).
@@ -1511,10 +1579,10 @@ pub(crate) fn render_emoji_picker<'a>(
     let mut body = column![].spacing(8.0).width(Length::Fill);
 
     // Recent emojis section (22px animated Chatwork GIFs with smooth Unicode fallback)
-    if !state.config.recent_emojis.is_empty() {
+    if !state.composer.emoji_picker_recents.is_empty() {
         let recent_btns: Vec<Element<'a, UiMessage>> = state
-            .config
-            .recent_emojis
+            .composer
+            .emoji_picker_recents
             .iter()
             .take(16)
             .map(|code| {
@@ -1611,7 +1679,6 @@ pub(crate) fn render_to_picker<'a>(
     draft_text: &str,
 ) -> Element<'a, UiMessage> {
     let s = strings(lang);
-    let my_id = state.my_account_id();
     let tagged_ids: HashSet<u64> = extract_tagged_member_ids(draft_text);
     let has_toall = draft_text.to_ascii_lowercase().contains("[toall]");
 
@@ -1678,52 +1745,10 @@ pub(crate) fn render_to_picker<'a>(
 
     list_col = list_col.push(rule::horizontal(1).style(theme::subtle_rule));
 
-    // Collect unique room members from `members_for_room`, `room.member_ids`,
-    // `room.member_roles`, and active room message authors so the picker is never empty.
-    let mut seen_ids: HashSet<u64> = HashSet::new();
-    let mut resolved_members: Vec<(u64, String, String)> = Vec::new();
+    let mut members = room_mention_members(state, room);
+    members.sort_by_key(|(_, name, _, _)| name.to_lowercase());
 
-    for m in state.members_for_room(room.room_id) {
-        if m.account_id == 0 || m.account_id == my_id || !seen_ids.insert(m.account_id) {
-            continue;
-        }
-        let name = resolve_best_sender_name(state, m.account_id, &m.name);
-        let av = if !m.avatar_url.trim().is_empty() {
-            m.avatar_url.clone()
-        } else {
-            state.resolve_account_avatar_url(m.account_id)
-        };
-        resolved_members.push((m.account_id, name, av));
-    }
-
-    for &aid in room.member_ids.iter().chain(room.member_roles.keys()) {
-        if aid == 0 || aid == my_id || !seen_ids.insert(aid) {
-            continue;
-        }
-        let name = state.resolve_account_name(aid);
-        let av = state.resolve_account_avatar_url(aid);
-        resolved_members.push((aid, name, av));
-    }
-
-    if resolved_members.is_empty() {
-        for msg in state.active_messages() {
-            let aid = msg.account_id;
-            if aid == 0 || aid == my_id || !seen_ids.insert(aid) {
-                continue;
-            }
-            let name = resolve_best_sender_name(state, aid, &msg.sender_name);
-            let av = if !msg.sender_avatar_url.trim().is_empty() {
-                msg.sender_avatar_url.clone()
-            } else {
-                state.resolve_account_avatar_url(aid)
-            };
-            resolved_members.push((aid, name, av));
-        }
-    }
-
-    resolved_members.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
-
-    for (aid, name, av) in resolved_members {
+    for (aid, name, _, av) in members {
         let already = tagged_ids.contains(&aid);
         let mut m_row = row![
             render_avatar(state, &av, aid, &name, 24.0),
@@ -1791,6 +1816,59 @@ pub(crate) fn render_to_picker<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mentions_in_a_user_and_bot_room_only_suggest_the_bot() {
+        use crate::ui::state::{ContactItem, RoomType, UserProfile};
+
+        let mut state = NativeAppState::new(crate::config::AppConfig::default());
+        state.my_profile = Some(UserProfile { account_id: 1, ..UserProfile::default() });
+        state.contacts = vec![
+            ContactItem { account_id: 2, name: "Room bot".into(), ..ContactItem::default() },
+            ContactItem { account_id: 3, name: "Outside contact".into(), ..ContactItem::default() },
+        ];
+        let mut room = RoomItem {
+            room_id: 7,
+            room_type: RoomType::Group,
+            member_ids: vec![1, 2],
+            ..RoomItem::default()
+        };
+        let members = room_mention_members(&state, &room);
+        let candidates = crate::domain::mention::filter_mention_candidates_with_ids(&members, "", "@", 1);
+        assert_eq!(candidates.iter().filter_map(|candidate| candidate.account_id).collect::<Vec<_>>(), vec![2]);
+        assert_eq!(members[0].1, "Room bot");
+
+        room.member_ids.truncate(1);
+        assert!(room_mention_members(&state, &room).is_empty());
+    }
+
+    #[test]
+    fn composer_preserves_full_vietnamese_key_payload_and_ignores_ime_enter() {
+        let mut key_press = text_editor::KeyPress {
+            key: keyboard::Key::Character("tiếng Việt".into()),
+            modified_key: keyboard::Key::Character("tiếng Việt".into()),
+            physical_key: keyboard::key::Physical::Unidentified(key::NativeCode::Unidentified),
+            modifiers: keyboard::Modifiers::empty(),
+            text: Some("tiếng Việt".into()),
+            status: text_editor::Status::Focused { is_hovered: false },
+        };
+        let binding = handle_composer_key_binding(
+            key_press.clone(), false, true, false, false, 0, false, false,
+        );
+        let Some(text_editor::Binding::Custom(UiMessage::ComposerAction(
+            text_editor::Action::Edit(text_editor::Edit::Paste(text)),
+        ))) = binding else {
+            panic!("expected the complete key payload");
+        };
+        assert_eq!(text.as_str(), "tiếng Việt");
+        key_press.key = keyboard::Key::Named(key::Named::Enter);
+        key_press.modified_key = key_press.key.clone();
+        key_press.text = None;
+        assert!(
+            handle_composer_key_binding(key_press, true, true, true, true, 0, false, false)
+                .is_none()
+        );
+    }
 
     #[test]
     fn composer_toolbar_mode_thresholds_never_clip_send_button() {

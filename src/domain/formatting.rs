@@ -101,6 +101,15 @@ pub fn format_quote_block(account_id: u64, timestamp: i64, body: &str) -> String
     format!("[qt][qtmeta aid={account_id} time={timestamp}]{body}[/qt]\n")
 }
 
+/// Editable task quote, with room for instructions outside the quote.
+pub fn format_task_quote(account_id: u64, timestamp: i64, body: &str) -> String {
+    format!("[Quote][qtmeta aid={account_id} time={timestamp}]\n{body}\n[/Quote]\n\n")
+}
+
+pub fn task_body_to_chatwork(body: &str) -> String {
+    body.replace("[Quote]", "[qt]").replace("[/Quote]", "[/qt]")
+}
+
 fn clamp_range(input: &str, start: usize, end: usize) -> (usize, usize) {
     let mut s = start.min(input.len());
     let mut e = end.min(input.len());
@@ -130,6 +139,14 @@ fn splice(input: &str, s: usize, e: usize, replacement: &str, cursor_offset: usi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_quote_keeps_instructions_outside_the_quote() {
+        let draft = format_task_quote(5, 42, "Nội dung [info]gốc[/info]");
+        assert!(draft.ends_with("[/Quote]\n\n"));
+        let body = task_body_to_chatwork(&(draft + "Việc cần làm"));
+        assert_eq!(body, "[qt][qtmeta aid=5 time=42]\nNội dung [info]gốc[/info]\n[/qt]\n\nViệc cần làm");
+    }
 
     #[test]
     fn wraps_info_code_and_hr_correctly() {
